@@ -21,6 +21,46 @@ export const SCOPES = [
 
 const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => provider.addScope(scope));
+provider.setCustomParameters({ prompt: 'select_account' });
+
+export function formatGoogleError(error: any): string {
+  const code = error?.code || '';
+  const msg = String(error?.message || error || '');
+  const host =
+    typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+  if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+    return `Domain "${host}" is not authorized for Google Sign-In yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again (or use Export CSV below).`;
+  }
+  if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
+    return 'Google Sign-In popup was blocked by the browser. Allow popups for this site and open the app in its own browser tab (not inside a frame), then try again.';
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    msg.includes('auth/popup-closed-by-user')
+  ) {
+    return 'Sign-in popup was closed before finishing. Click "Sign in with Google" again to complete login.';
+  }
+  if (
+    code === 'auth/cancelled-popup-request' ||
+    msg.includes('auth/cancelled-popup-request')
+  ) {
+    return 'Another sign-in window is already open. Close it and try again.';
+  }
+  if (code === 'auth/operation-not-supported-in-this-environment') {
+    return 'Google Sign-In is not supported inside this embedded frame. Open the app in a full browser tab (Chrome/Edge) to sign in.';
+  }
+  if (msg.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT') || msg.includes('insufficient authentication scopes')) {
+    return 'Google Sheets permission was not granted. Click "Sign in with Google" again and make sure to check the Google Sheets and Google Drive permission boxes.';
+  }
+  if (msg.includes('403') && msg.toLowerCase().includes('sheets')) {
+    return 'Google Sheets API returned 403 Forbidden. Check that Google Sheets API is enabled in your Google Cloud project and that you granted Sheets access when signing in.';
+  }
+  if (msg.includes('401') || msg === 'AUTH_REQUIRED') {
+    return 'Your Google sign-in session expired. Please click "Sign in with Google" again.';
+  }
+  return msg || 'Google Sheets request failed. Please try again.';
+}
 
 // Flag to indicate if we are in the middle of a sign-in flow.
 let isSigningIn = false;
@@ -77,7 +117,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (error) {
     console.error('Google Sign-In error:', error);
-    throw error;
+    throw new Error(formatGoogleError(error));
   } finally {
     isSigningIn = false;
   }
@@ -208,7 +248,9 @@ export async function createCafeLedgerSpreadsheet(cafeName: string): Promise<{
 
   if (!createRes.ok) {
     const errBody = await createRes.text();
-    throw new Error(`Failed to create spreadsheet: ${createRes.status} ${errBody}`);
+    throw new Error(
+      formatGoogleError(new Error(`Failed to create spreadsheet: ${createRes.status} ${errBody}`))
+    );
   }
 
   const created = await createRes.json();
@@ -216,26 +258,36 @@ export async function createCafeLedgerSpreadsheet(cafeName: string): Promise<{
   const spreadsheetUrl: string = created.spreadsheetUrl;
 
   // Populate headers in both tabs via batchUpdate values
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      valueInputOption: 'USER_ENTERED',
-      data: [
-        {
-          range: "'Order Summary'!A1:M1",
-          values: [ORDER_SUMMARY_HEADERS],
-        },
-        {
-          range: "'Daily Income'!A1:I1",
-          values: [DAILY_INCOME_HEADERS],
-        },
-      ],
-    }),
-  });
+  const headerRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        valueInputOption: 'USER_ENTERED',
+        data: [
+          {
+            range: "'Order Summary'!A1:M1",
+            values: [ORDER_SUMMARY_HEADERS],
+          },
+          {
+            range: "'Daily Income'!A1:I1",
+            values: [DAILY_INCOME_HEADERS],
+          },
+        ],
+      }),
+    }
+  );
+
+  if (!headerRes.ok) {
+    const errBody = await headerRes.text();
+    throw new Error(
+      formatGoogleError(new Error(`Sheet created, but failed to write headers: ${headerRes.status} ${errBody}`))
+    );
+  }
 
   return {
     spreadsheetId,
@@ -262,7 +314,13 @@ export async function ensureLedgerTabsOnSpreadsheet(spreadsheetId: string): Prom
   });
 
   if (!metaRes.ok) {
-    throw new Error('Could not access that Google Sheet. Make sure the ID is valid and you have edit permission.');
+    const errBody = await metaRes.text();
+    if (metaRes.status === 401 || metaRes.status === 403) {
+      throw new Error(formatGoogleError(new Error(`${metaRes.status} ${errBody}`)));
+    }
+    throw new Error(
+      'Could not access that Google Sheet. Make sure the ID is valid and you have edit permission.'
+    );
   }
 
   const meta = await metaRes.json();
@@ -441,7 +499,7 @@ export async function syncOrdersToGoogleSheet(
 
   const dailyValues = [DAILY_INCOME_HEADERS, ...dailyRows];
 
-  await fetch(
+  const dailyRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/'Daily Income'!A1:I${dailyValues.length}?valueInputOption=USER_ENTERED`,
     {
       method: 'PUT',
@@ -454,4 +512,68 @@ export async function syncOrdersToGoogleSheet(
       }),
     }
   );
+
+  if (!dailyRes.ok) {
+    const errBody = await dailyRes.text();
+    throw new Error(
+      formatGoogleError(new Error(`Failed to update Daily Income tab: ${dailyRes.status} ${errBody}`))
+    );
+  }
+}
+
+function escapeCsvCell(value: string | number): string {
+  const str = String(value);
+  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Exports all local orders to a CSV file ready for Google Sheets or Excel import.
+ */
+export function downloadOrdersCSV(orders: CompletedOrder[], cafeName: string): void {
+  const rows = [
+    ORDER_SUMMARY_HEADERS,
+    ...orders.map((order) => {
+      const dt = new Date(order.createdAt);
+      const dateStr = dt.toLocaleDateString('en-CA');
+      const timeStr = dt.toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const totalQty = order.items.reduce((acc, i) => acc + i.quantity, 0);
+      return [
+        `#${order.orderNumber}`,
+        dateStr,
+        timeStr,
+        order.customerLabel || 'Walk-in',
+        order.orderType,
+        formatOrderItemsSummary(order),
+        totalQty,
+        Math.round(order.subtotal),
+        Math.round(order.tax),
+        Math.round(order.total),
+        order.paymentMethod,
+        Math.round(order.amountTendered),
+        Math.round(order.changeDue),
+      ];
+    }),
+  ];
+
+  const csvContent = rows
+    .map((row) => row.map(escapeCsvCell).join(','))
+    .join('\r\n');
+  const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const safeName = (cafeName || 'cafe-pos').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  link.href = url;
+  link.download = `${safeName}-orders-${todayStr}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }

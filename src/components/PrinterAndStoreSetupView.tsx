@@ -1,5 +1,5 @@
-import React from 'react';
-import { Printer, CheckCircle2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Printer, CheckCircle2, Download, Copy, Check } from 'lucide-react';
 import { CafeSettings } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -14,6 +14,66 @@ export const PrinterAndStoreSetupView: React.FC<PrinterAndStoreSetupViewProps> =
   onUpdateSettings,
   onPrintTestReceipt,
 }) => {
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
+  const currentAppUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : 'http://localhost:3000/';
+
+  const edgeCommand = `msedge.exe --kiosk-printing --app="${currentAppUrl}"`;
+
+  const handleDownloadWindowsLauncher = () => {
+    const batLines = [
+      '@echo off',
+      'set "APP_URL=' + currentAppUrl + '"',
+      'set "CHROME_X64=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"',
+      'set "CHROME_X86=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"',
+      'set "EDGE_X64=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"',
+      'set "EDGE_X86=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"',
+      '',
+      'if exist "%CHROME_X64%" (',
+      '  start "" "%CHROME_X64%" --kiosk-printing --app="%APP_URL%"',
+      '  exit /b',
+      ')',
+      'if exist "%CHROME_X86%" (',
+      '  start "" "%CHROME_X86%" --kiosk-printing --app="%APP_URL%"',
+      '  exit /b',
+      ')',
+      'if exist "%EDGE_X64%" (',
+      '  start "" "%EDGE_X64%" --kiosk-printing --app="%APP_URL%"',
+      '  exit /b',
+      ')',
+      'if exist "%EDGE_X86%" (',
+      '  start "" "%EDGE_X86%" --kiosk-printing --app="%APP_URL%"',
+      '  exit /b',
+      ')',
+      'echo Could not find Chrome or Microsoft Edge automatically.',
+      'echo Run manually: msedge.exe --kiosk-printing --app="%APP_URL%"',
+      'pause',
+    ].join('\r\n');
+
+    const blob = new Blob([batLines], { type: 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'Start-Cafe-POS-AutoPrint.bat';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(edgeCommand);
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 2500);
+    } catch {
+      setCopiedCmd(false);
+    }
+  };
+
   return (
     <div className="max-w-[1100px] mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
       {/* Left: Store & Receipt Header Configuration */}
@@ -143,7 +203,7 @@ export const PrinterAndStoreSetupView: React.FC<PrinterAndStoreSetupViewProps> =
             Mini Thermal Printer Calibration
           </h2>
           <p className="text-xs text-zinc-500 mt-1">
-            Select your thermal paper roll width for zero-margin browser receipt printing.
+            Select your thermal paper roll width for zero-margin receipt printing.
           </p>
         </div>
 
@@ -174,16 +234,10 @@ export const PrinterAndStoreSetupView: React.FC<PrinterAndStoreSetupViewProps> =
 
         <div className="bg-[#FAF8F5] border border-zinc-200 rounded-lg p-4 text-xs text-zinc-600 space-y-1.5">
           <div className="font-semibold text-zinc-900">
-            Browser Print Dialog Tips for Mini Printers:
+            Thermal Printer Setup (First Time):
           </div>
-          <div>1. Set Destination to your USB/Bluetooth Thermal Printer.</div>
-          <div>2. Set Margins to &ldquo;None&rdquo; and uncheck &ldquo;Headers and footers&rdquo;.</div>
-          <div>3. Scale should remain at 100% (Default).</div>
-          <div>
-            4. To skip the browser print popup completely, launch Chrome or Edge with the{' '}
-            <span className="font-mono font-semibold text-zinc-800">--kiosk-printing</span>{' '}
-            flag after setting your thermal printer as the default printer.
-          </div>
+          <div>1. Set your USB/Bluetooth Thermal Printer as the <strong>Windows default printer</strong>.</div>
+          <div>2. In printer preferences, set Margins to &ldquo;None&rdquo; and Scale to 100%.</div>
         </div>
 
         <button
@@ -194,6 +248,51 @@ export const PrinterAndStoreSetupView: React.FC<PrinterAndStoreSetupViewProps> =
           <Printer className="w-4 h-4" />
           <span>Print Test Receipt ({settings.paperWidth})</span>
         </button>
+      </div>
+
+      {/* Full-Width: Skip Windows Print Window (Auto-Print Launcher) */}
+      <div className="lg:col-span-12 bg-white border border-zinc-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <h2 className="text-lg font-bold text-zinc-900">
+              Skip the Windows Print Window (True Auto-Print)
+            </h2>
+            <p className="text-xs text-zinc-500 leading-relaxed">
+              For security, Windows browsers always show the print popup in normal tabs. Download and open this launcher once on your Windows cashier PC—it opens this POS in its own app window with <span className="font-mono font-semibold text-zinc-800">--kiosk-printing</span> so pressing <strong>Complete &amp; Print</strong> prints immediately to your default printer with zero popup.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleDownloadWindowsLauncher}
+              className="px-4 py-2.5 rounded-lg bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              <span>Download Windows Launcher (.bat)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyCommand}
+              className="px-3.5 py-2.5 rounded-lg border border-zinc-300 bg-white text-zinc-800 text-xs font-semibold hover:bg-zinc-50 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              {copiedCmd ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy Command</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-zinc-200 bg-[#FAF8F5] px-3.5 py-2.5 font-mono text-[11px] text-zinc-700 overflow-x-auto">
+          {edgeCommand}
+        </div>
       </div>
 
       {/* Bottom: Install as Standalone App */}

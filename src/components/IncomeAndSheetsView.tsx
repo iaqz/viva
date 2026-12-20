@@ -10,6 +10,7 @@ import {
   Plus,
   Link2,
   Trash2,
+  Download,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { CompletedOrder, CafeSettings } from '../types';
@@ -17,6 +18,7 @@ import { formatIQD } from '../data/defaultMenu';
 import {
   formatOrderItemsSummary,
   extractSpreadsheetId,
+  downloadOrdersCSV,
 } from '../services/googleSheets';
 
 interface IncomeAndSheetsViewProps {
@@ -404,14 +406,24 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
             </div>
 
             {orders.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setConfirmClearModal(true)}
-                className="px-3 py-1.5 rounded-lg border border-zinc-200 text-xs font-medium text-zinc-600 hover:text-red-700 hover:border-red-200 flex items-center gap-1.5"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Clear Local Log</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => downloadOrdersCSV(orders, settings.cafeName)}
+                  className="px-3 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs font-medium text-zinc-800 hover:bg-zinc-50 flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearModal(true)}
+                  className="px-3 py-1.5 rounded-lg border border-zinc-200 text-xs font-medium text-zinc-600 hover:text-red-700 hover:border-red-200 flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear Local Log</span>
+                </button>
+              </>
             )}
           </div>
         </div>
