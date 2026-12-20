@@ -4,8 +4,9 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
-  const rawBase = process.env.VITE_BASE_PATH || '/';
+export default defineConfig(({command}) => {
+  const rawBase =
+    process.env.VITE_BASE_PATH || (command === 'build' ? './' : '/');
   const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 
   return {
@@ -89,7 +90,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
