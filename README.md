@@ -33,7 +33,7 @@ This repository includes `.github/workflows/deploy.yml` for automatic deployment
 2. In your GitHub repo, go to **Settings → Pages → Build and deployment** and set **Source** to **GitHub Actions**.
 3. Wait for the workflow to finish — your app will be live at `https://<your-username>.github.io/<repo-name>/`.
 
-The workflow automatically sets `VITE_BASE_PATH="/<repo-name>/"` so assets, app icons, the web manifest, and the offline service worker resolve properly on GitHub Pages.
+The workflow automatically detects your Pages URL path (whether a repo subpath like `/<repo-name>/` or a custom domain) and sets `VITE_BASE_PATH` so assets, app icons, the web manifest, and the offline service worker resolve properly.
 
 ## Enable Google Sheets Sign-In on Your Live Domain
 
