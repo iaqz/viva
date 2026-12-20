@@ -1,0 +1,6 @@
+{
+  "name": "Roastery Counter — Cafe POS & Sheets Ledger",
+  "description": "Tactile cafe cashier point-of-sale system with drink modifiers, 58mm/80mm thermal receipt printing, cash change calculation, and automated Google Sheets order and daily income logging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
