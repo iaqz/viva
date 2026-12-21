@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Search,
   Plus,
@@ -216,12 +216,32 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Reliable direct thermal printing once React commits the receipt DOM
+  const printContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Reliable direct thermal printing sized strictly to the receipt height
   useEffect(() => {
     if (printJobId === 0 || !printTargetOrder) return;
     let timerId: number | undefined;
     const rafId = requestAnimationFrame(() => {
       timerId = window.setTimeout(() => {
+        const el = printContainerRef.current;
+        if (el) {
+          el.classList.add('thermal-measure-offscreen');
+          const heightPx = Math.ceil(el.getBoundingClientRect().height);
+          el.classList.remove('thermal-measure-offscreen');
+
+          if (heightPx > 0) {
+            const heightMm = Math.max(35, Math.ceil((heightPx * 25.4) / 96) + 3);
+            const styleId = 'thermal-page-size-style';
+            let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+            if (!styleEl) {
+              styleEl = document.createElement('style');
+              styleEl.id = styleId;
+              document.head.appendChild(styleEl);
+            }
+            styleEl.textContent = `@media print { @page { size: ${settings.paperWidth} ${heightMm}mm; margin: 0; } }`;
+          }
+        }
         window.print();
       }, 40);
     });
@@ -229,7 +249,7 @@ export default function App() {
       cancelAnimationFrame(rafId);
       if (timerId !== undefined) window.clearTimeout(timerId);
     };
-  }, [printJobId, printTargetOrder]);
+  }, [printJobId, printTargetOrder, settings.paperWidth]);
 
   // Auto-dismiss non-blocking print/status toast
   useEffect(() => {
@@ -740,10 +760,11 @@ export default function App() {
   const todayRevenue = orders.reduce((sum, o) => sum + o.total, 0);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF8F5] text-zinc-900">
+    <div className="print-root min-h-screen flex flex-col bg-[#FAF8F5] text-zinc-900">
       {/* Dedicated @media print Thermal Receipt Container */}
       {printTargetOrder && (
         <div
+          ref={printContainerRef}
           className={`hidden thermal-print-only ${
             settings.paperWidth === '58mm' ? 'thermal-58mm' : 'thermal-80mm'
           }`}

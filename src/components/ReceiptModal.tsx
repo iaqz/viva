@@ -122,9 +122,9 @@ export const ThermalReceiptContent: React.FC<ThermalReceiptContentProps> = ({
       </div>
 
       {/* Footer */}
-      <div className="pt-2.5 text-center text-[10px] space-y-1">
+      <div className="pt-2 text-center text-[10px] space-y-0.5">
         <div>{settings.receiptFooter}</div>
-        <div className="pt-1 font-bold tracking-widest">*** CUSTOMER COPY ***</div>
+        <div className="pt-0.5 font-bold tracking-widest">*** CUSTOMER COPY ***</div>
       </div>
     </div>
   );
