@@ -1,16 +1,33 @@
 import React, { useState } from 'react';
 import { Printer, CheckCircle2, Download, Copy, Check } from 'lucide-react';
-import { CafeSettings } from '../types';
+import { CafeSettings, MenuItem, ModifierGroup, CompletedOrder } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
+import {
+  BackupRestoreControls,
+  CafeBackupPayload,
+  RestoreMode,
+} from './BackupRestoreControls';
 
 interface PrinterAndStoreSetupViewProps {
   settings: CafeSettings;
+  menuItems: MenuItem[];
+  categories: string[];
+  modifierGroups: ModifierGroup[];
+  orders: CompletedOrder[];
+  nextOrderNumber: number;
+  onRestoreBackup: (payload: CafeBackupPayload, mode: RestoreMode) => void;
   onUpdateSettings: (next: CafeSettings) => void;
   onPrintTestReceipt: () => void;
 }
 
 export const PrinterAndStoreSetupView: React.FC<PrinterAndStoreSetupViewProps> = ({
   settings,
+  menuItems,
+  categories,
+  modifierGroups,
+  orders,
+  nextOrderNumber,
+  onRestoreBackup,
   onUpdateSettings,
   onPrintTestReceipt,
 }) => {
@@ -294,6 +311,18 @@ export const PrinterAndStoreSetupView: React.FC<PrinterAndStoreSetupViewProps> =
           {edgeCommand}
         </div>
       </div>
+
+      {/* Full-Width: Backup & Restore Menu Data */}
+      <BackupRestoreControls
+        variant="card"
+        menuItems={menuItems}
+        categories={categories}
+        modifierGroups={modifierGroups}
+        orders={orders}
+        settings={settings}
+        nextOrderNumber={nextOrderNumber}
+        onRestoreBackup={onRestoreBackup}
+      />
 
       {/* Bottom: Install as Standalone App */}
       <div className="lg:col-span-12 bg-white border border-zinc-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

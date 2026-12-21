@@ -1,12 +1,27 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { Plus, Trash2, Check, ArrowLeft, Pencil, X, SlidersHorizontal } from 'lucide-react';
-import { MenuItem, IceTempOption, ModifierGroup } from '../types';
+import {
+  MenuItem,
+  IceTempOption,
+  ModifierGroup,
+  CompletedOrder,
+  CafeSettings,
+} from '../types';
 import { ModifierManagerPanel } from './ModifierManagerPanel';
+import {
+  BackupRestoreControls,
+  CafeBackupPayload,
+  RestoreMode,
+} from './BackupRestoreControls';
 
 interface MenuManagerViewProps {
   menuItems: MenuItem[];
   categories: string[];
   modifierGroups: ModifierGroup[];
+  orders: CompletedOrder[];
+  settings: CafeSettings;
+  nextOrderNumber: number;
+  onRestoreBackup: (payload: CafeBackupPayload, mode: RestoreMode) => void;
   onChangeModifierGroups: (next: ModifierGroup[]) => void;
   onAddCategory: (name: string) => boolean;
   onRenameCategory: (oldName: string, newName: string) => boolean;
@@ -21,6 +36,10 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
   menuItems,
   categories,
   modifierGroups,
+  orders,
+  settings,
+  nextOrderNumber,
+  onRestoreBackup,
   onChangeModifierGroups,
   onAddCategory,
   onRenameCategory,
@@ -39,7 +58,7 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
   );
   const [inlineSectionName, setInlineSectionName] = useState('');
   const [subsection, setSubsection] = useState('');
-  const [price, setPrice] = useState('5000');
+  const [price, setPrice] = useState('');
   const [description, setDescription] = useState('');
   const [hasModifiers, setHasModifiers] = useState(true);
   const [defaultTemp, setDefaultTemp] = useState<IceTempOption>('Hot');
@@ -127,7 +146,7 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
     setFormError(null);
 
     const trimmedName = name.trim();
-    const numericPrice = parseFloat(price);
+    const numericPrice = price.trim() === '' ? 0 : parseFloat(price);
     if (!trimmedName || isNaN(numericPrice) || numericPrice < 0) return;
 
     let finalCategory = category;
@@ -166,7 +185,7 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
     onAddMenuItem(newItem);
     setName('');
     setDescription('');
-    setPrice('5000');
+    setPrice('');
   };
 
   const handleAddSectionSubmit = (e: React.FormEvent) => {
@@ -302,6 +321,17 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
             </button>
           </div>
         </div>
+
+        <BackupRestoreControls
+          variant="bar"
+          menuItems={menuItems}
+          categories={categories}
+          modifierGroups={modifierGroups}
+          orders={orders}
+          settings={settings}
+          nextOrderNumber={nextOrderNumber}
+          onRestoreBackup={onRestoreBackup}
+        />
       </div>
 
       {subTab === 'modifiers' ? (
@@ -391,13 +421,12 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
               </label>
               <input
                 type="number"
-                step="250"
+                step="any"
                 min="0"
-                required
                 value={price}
                 onChange={(e) => setPrice(e.target.value)}
-                placeholder="5000"
-                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono tabular-nums text-zinc-900 focus:border-amber-700 focus:outline-none"
+                placeholder="0"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono tabular-nums text-zinc-900 placeholder:text-zinc-400 focus:border-amber-700 focus:outline-none"
               />
             </div>
           </div>

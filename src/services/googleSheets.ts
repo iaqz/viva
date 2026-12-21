@@ -32,6 +32,9 @@ export function formatGoogleError(error: any): string {
   if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
     return `Domain "${host}" is not authorized for Google Sign-In yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again (or use Export CSV below).`;
   }
+  if (code === 'auth/internal-error' || msg.includes('auth/internal-error')) {
+    return `Firebase returned auth/internal-error on "${host}". Check Google Cloud Console → APIs & Services → Credentials: (1) add "https://${host}/*" to your Browser API key's Website restrictions, and (2) add "https://${host}" to your OAuth 2.0 Web Client's Authorized JavaScript origins. Also make sure third-party cookies/popups aren't blocked.`;
+  }
   if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
     return 'Google Sign-In popup was blocked by the browser. Allow popups for this site and open the app in its own browser tab (not inside a frame), then try again.';
   }

@@ -49,6 +49,7 @@ import { ThermalReceiptContent } from './components/ReceiptModal';
 import { MenuManagerView } from './components/MenuManagerView';
 import { IncomeAndSheetsView } from './components/IncomeAndSheetsView';
 import { PrinterAndStoreSetupView } from './components/PrinterAndStoreSetupView';
+import { CafeBackupPayload, RestoreMode } from './components/BackupRestoreControls';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -326,6 +327,24 @@ export default function App() {
     if (target) {
       setToastMessage(`Order #${target.orderNumber} deleted from log`);
     }
+  };
+
+  const handleRestoreBackup = (payload: CafeBackupPayload, mode: RestoreMode) => {
+    setMenuItems(payload.menuItems);
+    setCategories(payload.categories);
+    setModifierGroups(payload.modifierGroups);
+    if (mode === 'full') {
+      setOrders(payload.orders);
+      setSettings(payload.settings);
+      setNextOrderNumber(payload.nextOrderNumber);
+    }
+    setSelectedCategory('All');
+    setSelectedSubsection('All');
+    setToastMessage(
+      mode === 'menu-only'
+        ? `Restored ${payload.menuItems.length} menu items from backup`
+        : `Restored full backup (${payload.menuItems.length} items, ${payload.orders.length} orders)`
+    );
   };
 
   // Filter Menu Items
@@ -1321,6 +1340,9 @@ export default function App() {
             menuItems={menuItems}
             categories={categories}
             modifierGroups={modifierGroups}
+            orders={orders}
+            settings={settings}
+            nextOrderNumber={nextOrderNumber}
             onChangeModifierGroups={setModifierGroups}
             onAddCategory={handleAddCategory}
             onRenameCategory={handleRenameCategory}
@@ -1334,6 +1356,7 @@ export default function App() {
             onDeleteMenuItem={(id) =>
               setMenuItems((prev) => prev.filter((m) => m.id !== id))
             }
+            onRestoreBackup={handleRestoreBackup}
             onBackToRegister={() => setActiveTab('register')}
           />
         )}
@@ -1341,7 +1364,13 @@ export default function App() {
         {activeTab === 'setup' && (
           <PrinterAndStoreSetupView
             settings={settings}
+            menuItems={menuItems}
+            categories={categories}
+            modifierGroups={modifierGroups}
+            orders={orders}
+            nextOrderNumber={nextOrderNumber}
             onUpdateSettings={setSettings}
+            onRestoreBackup={handleRestoreBackup}
             onPrintTestReceipt={handlePrintTestReceipt}
           />
         )}
