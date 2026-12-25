@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
-  ChevronDown,
   ChevronUp,
   Clock,
   Printer,
@@ -63,82 +62,54 @@ export const ActiveOrdersRail: React.FC<ActiveOrdersRailProps> = ({
 
   const count = activeOrders.length;
 
+  if (!isExpanded) {
+    return null;
+  }
+
   return (
     <section
       aria-label="Active orders queue"
-      className="no-print bg-white border-b border-zinc-200 transition-all"
+      className="no-print border-b border-zinc-200 bg-[#F4F0E8] transition-all"
     >
-      {/* Retractable Top Handle Strip */}
-      <div className="max-w-[1440px] mx-auto px-6">
-        <div className="flex items-center justify-between gap-4 py-2">
-          <button
-            type="button"
-            onClick={onToggleExpanded}
-            className="flex items-center gap-2.5 text-left group min-w-0"
-          >
-            <span
-              className={`inline-flex items-center justify-center w-6 h-6 rounded-md border transition-colors shrink-0 ${
-                count > 0
-                  ? 'bg-amber-700 border-amber-700 text-white'
-                  : 'bg-zinc-100 border-zinc-200 text-zinc-500'
-              }`}
-            >
-              <ListOrdered className="w-3.5 h-3.5" />
+      {/* Expandable Game-Style Ticket Rail (Oldest First: Left → Right) */}
+      <div className="max-w-[1440px] mx-auto px-6 py-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded bg-amber-700 text-white shrink-0">
+              <ListOrdered className="w-3 h-3" />
             </span>
-
             <span className="text-xs font-bold text-zinc-900 whitespace-nowrap">
               Order Queue
             </span>
-
             <span
-              className={`font-mono text-xs font-bold px-2 py-0.5 rounded tabular-nums shrink-0 ${
+              className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded tabular-nums shrink-0 ${
                 count > 0
-                  ? 'bg-amber-100 text-amber-900'
-                  : 'bg-zinc-100 text-zinc-500'
+                  ? 'bg-amber-200/80 text-amber-950'
+                  : 'bg-zinc-200/80 text-zinc-600'
               }`}
             >
               {count} waiting
             </span>
-
-            {count > 0 && !isExpanded && (
-              <span className="text-xs text-zinc-500 truncate hidden sm:inline">
-                Next: #{activeOrders[0].orderNumber} (
-                {activeOrders[0].items.reduce((s, i) => s + i.quantity, 0)} items
-                {activeOrders[0].customerLabel
-                  ? ` · ${activeOrders[0].customerLabel}`
-                  : ''}
-                )
-              </span>
-            )}
-          </button>
+          </div>
 
           <button
             type="button"
             onClick={onToggleExpanded}
-            className="px-2.5 py-1 rounded-md border border-zinc-200 bg-[#FAF8F5] hover:bg-zinc-100 text-[11px] font-semibold text-zinc-700 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+            className="px-2.5 py-1 rounded-md border border-zinc-300 bg-white hover:bg-zinc-50 text-[11px] font-semibold text-zinc-700 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
           >
-            <span>{isExpanded ? 'Hide Queue' : 'Show Queue'}</span>
-            {isExpanded ? (
-              <ChevronUp className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5" />
-            )}
+            <span>Hide Queue</span>
+            <ChevronUp className="w-3.5 h-3.5" />
           </button>
         </div>
-      </div>
 
-      {/* Expandable Game-Style Ticket Rail (Oldest First: Left → Right) */}
-      {isExpanded && (
-        <div className="border-t border-zinc-200 bg-[#F4F0E8]">
-          <div className="max-w-[1440px] mx-auto px-6 py-3.5">
-            {count === 0 ? (
-              <div className="py-4 text-center text-xs text-zinc-500">
-                No unfinished orders right now. When you press{' '}
-                <strong className="text-zinc-700">Complete &amp; Print</strong>,
-                the new order ticket will pop up here in order.
-              </div>
-            ) : (
-              <div className="flex items-stretch gap-3 overflow-x-auto pb-1.5">
+        {count === 0 ? (
+          <div className="py-4 text-center text-xs text-zinc-500">
+            No unfinished orders right now. When you press{' '}
+            <strong className="text-zinc-700">Complete &amp; Print</strong>,
+            the new order ticket will pop up here in order.
+          </div>
+        ) : (
+          <div className="flex items-stretch gap-3 overflow-x-auto pb-1.5">
                 {activeOrders.map((order, idx) => {
                   const elapsed = formatElapsed(order.createdAt, nowMs);
                   const isUrgent = elapsed.minutes >= 6;
@@ -259,11 +230,9 @@ export const ActiveOrdersRail: React.FC<ActiveOrdersRailProps> = ({
                     </article>
                   );
                 })}
-              </div>
-            )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </section>
   );
 };

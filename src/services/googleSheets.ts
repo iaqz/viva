@@ -502,6 +502,17 @@ export async function syncOrdersToGoogleSheet(
 
   const dailyValues = [DAILY_INCOME_HEADERS, ...dailyRows];
 
+  // Clear old summary rows first so deleted orders don't leave stale rows behind
+  await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/'Daily Income'!A2:I:clear`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }
+  );
+
   const dailyRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/'Daily Income'!A1:I${dailyValues.length}?valueInputOption=USER_ENTERED`,
     {
