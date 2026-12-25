@@ -2,39 +2,30 @@ import React, { useState } from 'react';
 import {
   FileSpreadsheet,
   Printer,
-  RefreshCw,
-  ExternalLink,
-  CheckCircle2,
-  AlertCircle,
-  LogOut,
-  Plus,
-  Link2,
   Trash2,
   Download,
+  Settings,
+  Link2,
+  RefreshCw,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
 import { CompletedOrder, CafeSettings } from '../types';
 import { formatIQD } from '../data/defaultMenu';
 import {
   formatOrderItemsSummary,
-  extractSpreadsheetId,
   downloadOrdersCSV,
-} from '../services/googleSheets';
+} from '../utils/orderExport';
+import { isValidSheetSyncUrl } from '../utils/sheetWebhook';
 
 interface IncomeAndSheetsViewProps {
   orders: CompletedOrder[];
   settings: CafeSettings;
-  user: User | null;
-  needsAuth: boolean;
-  isSigningIn: boolean;
   isSyncing: boolean;
   syncError: string | null;
   syncSuccess: string | null;
-  onGoogleLogin: () => Promise<void>;
-  onGoogleLogout: () => Promise<void>;
-  onCreateNewLedgerSheet: () => Promise<void>;
-  onConnectExistingSheet: (sheetIdOrUrl: string) => Promise<void>;
-  onSyncOrdersToSheet: (ordersToSync: CompletedOrder[]) => Promise<void>;
+  onSyncNow: () => Promise<void>;
+  onOpenSettings: () => void;
   onReprintOrder: (order: CompletedOrder) => void;
   onDeleteOrder: (orderId: string) => void;
   onClearAllOrders: () => void;
@@ -43,24 +34,16 @@ interface IncomeAndSheetsViewProps {
 export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
   orders,
   settings,
-  user,
-  needsAuth,
-  isSigningIn,
   isSyncing,
   syncError,
   syncSuccess,
-  onGoogleLogin,
-  onGoogleLogout,
-  onCreateNewLedgerSheet,
-  onConnectExistingSheet,
-  onSyncOrdersToSheet,
+  onSyncNow,
+  onOpenSettings,
   onReprintOrder,
   onDeleteOrder,
   onClearAllOrders,
 }) => {
-  const [sheetInput, setSheetInput] = useState(settings.spreadsheetId || '');
   const [paymentFilter, setPaymentFilter] = useState<'All' | 'Cash' | 'Card'>('All');
-  const [confirmSyncAllModal, setConfirmSyncAllModal] = useState(false);
   const [confirmClearModal, setConfirmClearModal] = useState(false);
   const [pendingDeleteOrderId, setPendingDeleteOrderId] = useState<string | null>(null);
 
@@ -78,7 +61,6 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
     (sum, o) => sum + o.items.reduce((acc, i) => acc + i.quantity, 0),
     0
   );
-  const unsyncedOrders = orders.filter((o) => !o.syncedToSheets);
 
   // Calculate top selling items
   const itemCounts = new Map<string, { name: string; qty: number; revenue: number }>();
@@ -99,12 +81,8 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
       ? orders
       : orders.filter((o) => o.paymentMethod === paymentFilter);
 
-  const handleConnectSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const extracted = extractSpreadsheetId(sheetInput);
-    if (!extracted) return;
-    await onConnectExistingSheet(extracted);
-  };
+  const hasSyncUrl = isValidSheetSyncUrl(settings.sheetSyncUrl);
+  const pendingCount = orders.filter((o) => !o.syncedToSheets).length;
 
   return (
     <div className="max-w-[1360px] mx-auto px-6 py-8 space-y-8">
@@ -152,7 +130,7 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
         </div>
       </div>
 
-      {/* Google Sheets Ledger Integration Panel */}
+      {/* Local Export & Google Sheet Sync URL Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-xl p-6 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-200 pb-4">
@@ -160,178 +138,99 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-5 h-5 text-emerald-700" />
                 <h2 className="text-lg font-bold text-zinc-900">
-                  Google Sheets Sales & Income Ledger (IQD)
+                  Sales Export & Google Sheet Sync (IQD)
                 </h2>
               </div>
               <p className="text-xs text-zinc-500 mt-1">
-                Logs every completed sale to your &ldquo;Order Summary&rdquo; tab and updates your daily revenue in the &ldquo;Daily Income&rdquo; tab in Iraqi Dinar.
+                All orders are saved locally on this device with no Google login required. Export to CSV anytime or configure your Google Sheet Sync URL in Settings.
               </p>
             </div>
-
-            {/* Auth Status / Official Google Sign-In Button */}
-            {needsAuth || !user ? (
-              <button
-                type="button"
-                onClick={onGoogleLogin}
-                disabled={isSigningIn}
-                className="gsi-material-button"
-              >
-                <div className="gsi-material-button-state"></div>
-                <div className="gsi-material-button-content-wrapper">
-                  <div className="gsi-material-button-icon">
-                    <svg
-                      version="1.1"
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 48 48"
-                      style={{ display: 'block' }}
-                    >
-                      <path
-                        fill="#EA4335"
-                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                      ></path>
-                      <path
-                        fill="#4285F4"
-                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                      ></path>
-                      <path
-                        fill="#FBBC05"
-                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                      ></path>
-                      <path
-                        fill="#34A853"
-                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                      ></path>
-                      <path fill="none" d="M0 0h48v48H0z"></path>
-                    </svg>
-                  </div>
-                  <span className="gsi-material-button-contents">
-                    {isSigningIn ? 'Signing in...' : 'Sign in with Google'}
-                  </span>
-                </div>
-              </button>
-            ) : (
-              <div className="flex items-center gap-3 text-xs">
-                <span className="text-zinc-600">
-                  Signed in as <strong className="text-zinc-900">{user.email}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={onGoogleLogout}
-                  className="px-2.5 py-1.5 rounded-lg border border-zinc-200 text-zinc-600 hover:text-zinc-900 hover:bg-zinc-50 flex items-center gap-1"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Sign Out</span>
-                </button>
-              </div>
-            )}
           </div>
 
-          {syncError && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{syncError}</span>
-            </div>
-          )}
-
-          {syncSuccess && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{syncSuccess}</span>
-            </div>
-          )}
-
-          {/* Create or Connect Sheet Controls */}
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FAF8F5] border border-zinc-200 rounded-lg p-4">
-              <div>
-                <div className="text-xs font-semibold text-zinc-900">
-                  Option A: Auto-Create New Cafe Ledger Sheet (IQD)
-                </div>
-                <div className="text-xs text-zinc-500 mt-0.5">
-                  Creates a Google Sheet with &ldquo;Order Summary&rdquo; and &ldquo;Daily Income&rdquo; tabs formatted for Iraqi Dinar.
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onCreateNewLedgerSheet}
-                disabled={isSyncing}
-                className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50 transition-colors flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Plus className="w-4 h-4" />
-                <span>{isSyncing ? 'Working...' : 'Create New Ledger Sheet'}</span>
-              </button>
-            </div>
-
-            <form
-              onSubmit={handleConnectSubmit}
-              className="bg-[#FAF8F5] border border-zinc-200 rounded-lg p-4 space-y-2.5"
-            >
-              <div className="text-xs font-semibold text-zinc-900">
-                Option B: Connect Existing Google Sheet URL or ID
-              </div>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={sheetInput}
-                  onChange={(e) => setSheetInput(e.target.value)}
-                  placeholder="Paste Google Sheet URL or Spreadsheet ID..."
-                  className="flex-1 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-mono text-zinc-900 focus:border-amber-700 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={isSyncing || !sheetInput.trim()}
-                  className="px-4 py-2 rounded-lg border border-zinc-300 bg-white text-zinc-800 text-xs font-semibold hover:bg-zinc-50 disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                  <span>Link Sheet</span>
-                </button>
-              </div>
-            </form>
-
-            {/* Active Sheet Banner & Sync Trigger */}
-            {settings.spreadsheetId && (
-              <div className="border border-zinc-200 rounded-lg p-4 bg-white flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <div className="text-xs text-zinc-500">Connected Spreadsheet</div>
-                  <div className="text-sm font-bold text-zinc-900 mt-0.5">
-                    {settings.spreadsheetTitle || 'Cafe POS Ledger'}
+            {/* Sync URL Status Card */}
+            <div className="bg-[#FAF8F5] border border-zinc-200 rounded-lg p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-zinc-900">
+                    <Link2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>Google Sheet Sync URL</span>
                   </div>
-                  <div className="text-xs text-zinc-500 font-mono mt-0.5">
-                    ID: {settings.spreadsheetId.slice(0, 24)}... ·{' '}
-                    {unsyncedOrders.length === 0
-                      ? 'All orders synced'
-                      : `${unsyncedOrders.length} pending sync`}
-                  </div>
+                  <p className="text-xs text-zinc-500">
+                    {hasSyncUrl
+                      ? pendingCount === 0
+                        ? 'Auto-sync active — all orders have been sent to your Google Sheet.'
+                        : `${pendingCount} order(s) waiting to sync to your Google Sheet.`
+                      : 'No valid Sync URL set yet. Paste your Google Apps Script Web App URL in Settings to enable automatic syncing.'}
+                  </p>
                 </div>
-
-                <div className="flex items-center gap-2.5">
-                  {settings.spreadsheetUrl && (
-                    <a
-                      href={settings.spreadsheetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-2 rounded-lg border border-zinc-300 text-xs font-medium text-zinc-700 hover:bg-zinc-50 flex items-center gap-1.5 whitespace-nowrap"
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {hasSyncUrl && (
+                    <button
+                      type="button"
+                      disabled={isSyncing}
+                      onClick={onSyncNow}
+                      className="px-3.5 py-2 rounded-lg bg-zinc-900 text-white text-xs font-semibold hover:bg-zinc-800 disabled:opacity-50 transition-colors flex items-center gap-1.5 whitespace-nowrap"
                     >
-                      <span>Open in Google Sheets</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
+                      <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                      <span>
+                        {isSyncing
+                          ? 'Syncing...'
+                          : pendingCount > 0
+                          ? `Sync ${pendingCount} Now`
+                          : 'Refresh Sheet'}
+                      </span>
+                    </button>
                   )}
                   <button
                     type="button"
-                    onClick={() => setConfirmSyncAllModal(true)}
-                    disabled={isSyncing}
-                    className="px-4 py-2 rounded-lg bg-zinc-900 text-white text-xs font-semibold hover:bg-zinc-800 disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap"
+                    onClick={onOpenSettings}
+                    className="px-3.5 py-2 rounded-lg border border-zinc-300 bg-white text-zinc-800 text-xs font-semibold hover:bg-zinc-50 transition-colors flex items-center gap-1.5 whitespace-nowrap"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                    <span>
-                      {unsyncedOrders.length > 0
-                        ? `Sync ${unsyncedOrders.length} Pending to Sheet`
-                        : 'Update Daily Income Tab'}
-                    </span>
+                    <Settings className="w-3.5 h-3.5" />
+                    <span>{hasSyncUrl ? 'Edit URL' : 'Set URL in Options'}</span>
                   </button>
                 </div>
               </div>
-            )}
+              {hasSyncUrl && (
+                <div className="rounded-md border border-zinc-200 bg-white px-3 py-2 font-mono text-[11px] text-zinc-700 break-all">
+                  {settings.sheetSyncUrl}
+                </div>
+              )}
+              {syncError && (
+                <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{syncError}</span>
+                </div>
+              )}
+              {syncSuccess && (
+                <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{syncSuccess}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Instant CSV Export */}
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FAF8F5] border border-zinc-200 rounded-lg p-4">
+              <div>
+                <div className="text-xs font-semibold text-zinc-900">
+                  Export Orders to CSV (Google Sheets / Excel)
+                </div>
+                <div className="text-xs text-zinc-500 mt-0.5">
+                  Download all {orders.length} local order(s) formatted in Iraqi Dinar for quick spreadsheet import.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={orders.length === 0}
+                onClick={() => downloadOrdersCSV(orders, settings.cafeName)}
+                className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-40 transition-colors flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                <span>Export CSV</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -383,7 +282,7 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
               Completed Order Log ({filteredOrders.length})
             </h2>
             <p className="text-xs text-zinc-500">
-              Reprint any thermal receipt, delete a single order, or inspect Google Sheets sync status in Iraqi Dinar.
+              Reprint any thermal receipt, delete a single order, or export your sales log in Iraqi Dinar.
             </p>
           </div>
 
@@ -442,7 +341,7 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
                   <th className="py-3 px-4">Items & Modifiers</th>
                   <th className="py-3 px-4">Payment</th>
                   <th className="py-3 px-4 text-right">Total (IQD)</th>
-                  <th className="py-3 px-4">Sheets Status</th>
+                  <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -483,9 +382,13 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
                           <span className="text-emerald-700 font-medium">
                             Synced to Sheet
                           </span>
-                        ) : (
+                        ) : hasSyncUrl ? (
                           <span className="text-amber-700 font-medium">
                             Pending Sync
+                          </span>
+                        ) : (
+                          <span className="text-zinc-600 font-medium">
+                            Saved Locally
                           </span>
                         )}
                       </td>
@@ -544,42 +447,6 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
         )}
       </div>
 
-      {/* Confirmation Dialog before updating Google Sheets */}
-      {confirmSyncAllModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4">
-          <div className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-6 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-zinc-900">
-              Update Google Sheets Ledger?
-            </h3>
-            <p className="text-xs text-zinc-600 leading-relaxed">
-              This will append{' '}
-              <strong>{unsyncedOrders.length} pending order(s)</strong> to the{' '}
-              <strong>Order Summary</strong> tab and update totals on the{' '}
-              <strong>Daily Income</strong> tab in IQD.
-            </p>
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setConfirmSyncAllModal(false)}
-                className="px-4 py-2 rounded-lg border border-zinc-300 text-xs font-medium text-zinc-700 hover:bg-zinc-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  setConfirmSyncAllModal(false);
-                  await onSyncOrdersToSheet(unsyncedOrders);
-                }}
-                className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
-              >
-                Confirm & Update Sheet
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Confirmation Dialog for clearing local order history */}
       {confirmClearModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4">
@@ -588,7 +455,7 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
               Clear Local Order History?
             </h3>
             <p className="text-xs text-zinc-600 leading-relaxed">
-              Are you sure you want to remove all {orders.length} order(s) from this device&apos;s local register history? Orders already synced to your Google Sheet will remain untouched in Google Drive.
+              Are you sure you want to remove all {orders.length} order(s) from this device&apos;s local register history?
             </p>
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button

@@ -38,6 +38,9 @@ export const DEFAULT_CAFE_SETTINGS: CafeSettings = {
   spreadsheetTitle: '',
   spreadsheetUrl: '',
   autoSyncOnCheckout: true,
+  sheetSyncUrl: '',
+  pinLockEnabled: false,
+  pinCode: '1234',
 };
 
 // Start with empty orders

@@ -102,4 +102,7 @@ export interface CafeSettings {
   spreadsheetTitle: string;
   spreadsheetUrl: string;
   autoSyncOnCheckout: boolean;
+  sheetSyncUrl?: string;
+  pinLockEnabled?: boolean;
+  pinCode?: string;
 }

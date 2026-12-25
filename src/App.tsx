@@ -8,17 +8,13 @@ import {
   SlidersHorizontal,
   Banknote,
   CreditCard,
-  FileSpreadsheet,
   Check,
   UtensilsCrossed,
   ArrowUpDown,
-  Settings,
-  X,
   ListOrdered,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
 import {
   MenuItem,
   MenuCategory,
@@ -42,15 +38,6 @@ import {
   getModifierLabels,
   getModifierSignature,
 } from './data/defaultMenu';
-import {
-  initAuth,
-  googleSignIn,
-  logoutGoogle,
-  createCafeLedgerSpreadsheet,
-  ensureLedgerTabsOnSpreadsheet,
-  syncOrdersToGoogleSheet,
-  getAccessToken,
-} from './services/googleSheets';
 import { ModifierModal } from './components/ModifierModal';
 import { ThermalReceiptContent } from './components/ReceiptModal';
 import { MenuManagerView } from './components/MenuManagerView';
@@ -58,9 +45,10 @@ import { IncomeAndSheetsView } from './components/IncomeAndSheetsView';
 import { PrinterAndStoreSetupView } from './components/PrinterAndStoreSetupView';
 import { CafeBackupPayload, RestoreMode } from './components/BackupRestoreControls';
 import { ActiveOrdersRail } from './components/ActiveOrdersRail';
-import { PWAInstallButton } from './components/PWAInstallButton';
+import { PinLockScreen } from './components/PinLockScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { MENU_SORT_OPTIONS, sortMenuItems } from './utils/menuSort';
+import { isValidSheetSyncUrl, postToSheetSyncUrl } from './utils/sheetWebhook';
 
 type ActiveTab = 'register' | 'income' | 'menu' | 'setup';
 
@@ -248,19 +236,21 @@ export default function App() {
 
   // Modals, Direct Print Trigger & Toast Feedback
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
-  const [isOptionsOpen, setIsOptionsOpen] = useState<boolean>(false);
   const [printTargetOrder, setPrintTargetOrder] = useState<CompletedOrder | null>(null);
   const [printJobId, setPrintJobId] = useState<number>(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Google Auth & Sheets Sync State
-  const [user, setUser] = useState<User | null>(null);
-  const [needsAuth, setNeedsAuth] = useState<boolean>(true);
-  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
+  // Google Sheet Sync URL live state
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncSuccess, setSyncSuccess] = useState<string | null>(null);
 
+  // Optional local 4-digit PIN lock state (off by default & disabled when PIN is removed)
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(
+    () => !(settings.pinLockEnabled && /^\d{4}$/.test(settings.pinCode || ''))
+  );
+
+  const printContainerRef = useRef<HTMLDivElement | null>(null);
   const ordersRef = useRef<CompletedOrder[]>(orders);
   const settingsRef = useRef<CafeSettings>(settings);
   const syncLockRef = useRef<boolean>(false);
@@ -273,119 +263,133 @@ export default function App() {
     settingsRef.current = settings;
   }, [settings]);
 
-  // Unified lock-guarded automatic Google Sheets sync (appends all pending unsynced orders oldest-first + refreshes Daily Income)
-  const flushOrdersToSheet = useCallback(
+  // Clear stale sync status messages when URL changes
+  useEffect(() => {
+    setSyncError(null);
+    setSyncSuccess(null);
+  }, [settings.sheetSyncUrl]);
+
+  // Auto-dismiss transient sync success message
+  useEffect(() => {
+    if (!syncSuccess) return;
+    const timer = window.setTimeout(() => setSyncSuccess(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [syncSuccess]);
+
+  const flushOrdersToSyncUrl = useCallback(
     async (options?: {
-      spreadsheetIdOverride?: string;
-      ordersSnapshot?: CompletedOrder[];
+      nextOrders?: CompletedOrder[];
       forceDailyRefresh?: boolean;
       silent?: boolean;
-    }): Promise<{ syncedCount: number; error?: string }> => {
-      const activeSettings = settingsRef.current;
-      const targetSheetId =
-        options?.spreadsheetIdOverride || activeSettings.spreadsheetId;
-      if (!targetSheetId || !activeSettings.autoSyncOnCheckout) {
-        return { syncedCount: 0 };
+    }): Promise<{ sentCount: number; ok: boolean }> => {
+      const currentSettings = settingsRef.current;
+      const syncUrl = currentSettings.sheetSyncUrl?.trim() || '';
+      if (!isValidSheetSyncUrl(syncUrl)) {
+        if (!options?.silent) {
+          setSyncError('Add a valid https:// Google Sheet Sync URL first.');
+        }
+        return { sentCount: 0, ok: false };
       }
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        return { syncedCount: 0 };
+
+      if (!navigator.onLine) {
+        if (!options?.silent) {
+          setSyncError('You are offline. Orders stay saved locally and will sync when back online.');
+        }
+        return { sentCount: 0, ok: false };
       }
+
       if (syncLockRef.current) {
-        return { syncedCount: 0 };
+        return { sentCount: 0, ok: false };
       }
 
-      const token = await getAccessToken();
-      if (!token) {
-        return { syncedCount: 0 };
-      }
+      const sourceOrders = options?.nextOrders ?? ordersRef.current;
+      const pendingOrders = sourceOrders.filter((o) => !o.syncedToSheets);
 
-      const allOrdersSnapshot = options?.ordersSnapshot ?? ordersRef.current;
-      const pendingUnsynced = allOrdersSnapshot
-        .filter((o) => !o.syncedToSheets)
-        .sort(
-          (a, b) =>
-            new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-        );
-
-      if (pendingUnsynced.length === 0 && !options?.forceDailyRefresh) {
-        return { syncedCount: 0 };
+      if (pendingOrders.length === 0 && !options?.forceDailyRefresh) {
+        return { sentCount: 0, ok: true };
       }
 
       syncLockRef.current = true;
-      if (!options?.silent) setIsSyncing(true);
+      setIsSyncing(true);
+      if (!options?.silent) {
+        setSyncError(null);
+        setSyncSuccess(null);
+      }
+
       try {
-        await syncOrdersToGoogleSheet(
-          targetSheetId,
-          pendingUnsynced,
-          allOrdersSnapshot
+        const action =
+          pendingOrders.length > 0 ? 'appendOrders' : 'updateDailySummary';
+        await postToSheetSyncUrl(
+          syncUrl,
+          action,
+          pendingOrders,
+          sourceOrders,
+          currentSettings.cafeName
         );
-        if (pendingUnsynced.length > 0) {
-          const syncedIds = new Set(pendingUnsynced.map((o) => o.id));
+
+        if (pendingOrders.length > 0) {
+          const sentIds = new Set(pendingOrders.map((o) => o.id));
           setOrders((prev) =>
             prev.map((o) =>
-              syncedIds.has(o.id) ? { ...o, syncedToSheets: true } : o
+              sentIds.has(o.id) ? { ...o, syncedToSheets: true } : o
             )
           );
+          const msg = `Sent ${pendingOrders.length} order${
+            pendingOrders.length === 1 ? '' : 's'
+          } to Google Sheet URL`;
+          setSyncError(null);
+          setSyncSuccess(msg);
           if (!options?.silent) {
-            setSyncSuccess(
-              `Auto-synced ${pendingUnsynced.length} order(s) to Google Sheets.`
-            );
+            setToastMessage(msg);
+          }
+        } else {
+          const msg = 'Refreshed Google Sheet Daily Income summary';
+          setSyncError(null);
+          setSyncSuccess(msg);
+          if (!options?.silent) {
+            setToastMessage(msg);
           }
         }
-        setSyncError(null);
-        return { syncedCount: pendingUnsynced.length };
-      } catch (err: any) {
-        if (err?.message === 'AUTH_REQUIRED') {
-          setNeedsAuth(true);
-        }
-        const msg = err?.message || 'Failed to sync orders to Google Sheet.';
-        if (!options?.silent) {
-          setSyncError(msg);
-        }
-        return { syncedCount: 0, error: msg };
+
+        return { sentCount: pendingOrders.length, ok: true };
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Could not reach the Google Sheet Sync URL. Will retry automatically.';
+        setSyncError(message);
+        return { sentCount: 0, ok: false };
       } finally {
         syncLockRef.current = false;
-        if (!options?.silent) setIsSyncing(false);
+        setIsSyncing(false);
       }
     },
     []
   );
 
-  useEffect(() => {
-    const unsubscribe = initAuth(
-      (loggedInUser) => {
-        setUser(loggedInUser);
-        setNeedsAuth(false);
-        void flushOrdersToSheet({ silent: true });
-      },
-      () => {
-        setNeedsAuth(true);
-      }
-    );
-    return () => unsubscribe();
-  }, [flushOrdersToSheet]);
+  const handleSyncNow = useCallback(async () => {
+    await flushOrdersToSyncUrl({ forceDailyRefresh: true, silent: false });
+  }, [flushOrdersToSyncUrl]);
 
-  // Automatically sync pending orders when internet reconnects or in the background every 20s
+  // Automatic background sync retry when coming online or every 20s if pending orders exist
   useEffect(() => {
-    const handleOnline = () => {
-      void flushOrdersToSheet({ silent: true });
+    const attemptAutoFlush = () => {
+      const currentSettings = settingsRef.current;
+      if (currentSettings.autoSyncOnCheckout === false) return;
+      if (!isValidSheetSyncUrl(currentSettings.sheetSyncUrl)) return;
+      if (!navigator.onLine) return;
+      if (ordersRef.current.some((o) => !o.syncedToSheets)) {
+        void flushOrdersToSyncUrl({ silent: true });
+      }
     };
-    window.addEventListener('online', handleOnline);
 
-    const intervalId = window.setInterval(() => {
-      const hasPending = ordersRef.current.some((o) => !o.syncedToSheets);
-      if (hasPending && settingsRef.current.spreadsheetId && settingsRef.current.autoSyncOnCheckout) {
-        void flushOrdersToSheet({ silent: true });
-      }
-    }, 20000);
-
+    const intervalId = window.setInterval(attemptAutoFlush, 20000);
+    window.addEventListener('online', attemptAutoFlush);
     return () => {
-      window.removeEventListener('online', handleOnline);
       window.clearInterval(intervalId);
+      window.removeEventListener('online', attemptAutoFlush);
     };
-  }, [flushOrdersToSheet]);
-
-  const printContainerRef = useRef<HTMLDivElement | null>(null);
+  }, [flushOrdersToSyncUrl]);
 
   // Reliable direct thermal printing sized strictly to the receipt height
   useEffect(() => {
@@ -512,17 +516,23 @@ export default function App() {
 
   const handleDeleteOrder = (orderId: string) => {
     const target = orders.find((o) => o.id === orderId);
-    const nextOrders = orders.filter((o) => o.id !== orderId);
-    setOrders(nextOrders);
+    const remaining = orders.filter((o) => o.id !== orderId);
+    setOrders(remaining);
     setActiveOrderIds((prev) => prev.filter((id) => id !== orderId));
     if (target) {
       setToastMessage(`Order #${target.orderNumber} deleted from log`);
     }
-    void flushOrdersToSheet({
-      ordersSnapshot: nextOrders,
-      forceDailyRefresh: true,
-      silent: true,
-    });
+    if (
+      settingsRef.current.autoSyncOnCheckout !== false &&
+      isValidSheetSyncUrl(settingsRef.current.sheetSyncUrl) &&
+      navigator.onLine
+    ) {
+      void flushOrdersToSyncUrl({
+        nextOrders: remaining,
+        forceDailyRefresh: true,
+        silent: true,
+      });
+    }
   };
 
   const handleFinishQueueTicket = (orderId: string) => {
@@ -796,199 +806,25 @@ export default function App() {
       paymentMethod === 'Cash' && changeDue > 0
         ? ` · Change: ${formatIQD(changeDue)}`
         : '';
+    const hasSyncUrl = isValidSheetSyncUrl(settings.sheetSyncUrl);
+    const autoSyncActive = hasSyncUrl && settings.autoSyncOnCheckout !== false;
     triggerThermalPrint(
       newOrder,
-      `Order #${newOrder.orderNumber} sent to printer${changeNote}`
+      `Order #${newOrder.orderNumber} sent to printer${changeNote}${
+        autoSyncActive ? ' · Syncing to Sheet…' : ''
+      }`
     );
 
-    // Automatically sync this order (plus any earlier pending orders) to Google Sheets when connected
-    const result = await flushOrdersToSheet({
-      ordersSnapshot: updatedOrders,
-      silent: true,
-    });
-    if (result.syncedCount > 0) {
-      setToastMessage(
-        result.syncedCount > 1
-          ? `Order #${newOrder.orderNumber} printed · Synced ${result.syncedCount} orders to Sheets${changeNote}`
-          : `Order #${newOrder.orderNumber} printed & synced to Sheets${changeNote}`
+    if (autoSyncActive) {
+      void flushOrdersToSyncUrl({ nextOrders: updatedOrders, silent: true }).then(
+        (res) => {
+          if (res.ok && res.sentCount > 0) {
+            setToastMessage(
+              `Order #${newOrder.orderNumber} printed & sent to Google Sheet`
+            );
+          }
+        }
       );
-    } else if (result.error) {
-      console.error('Auto-sync error:', result.error);
-      setToastMessage(
-        `Order #${newOrder.orderNumber} printed (Sheets sync will retry)${changeNote}`
-      );
-    }
-  };
-
-  // Google Sign-In Handler
-  const handleGoogleLogin = async () => {
-    setIsSigningIn(true);
-    setSyncError(null);
-    try {
-      const res = await googleSignIn();
-      if (res) {
-        setUser(res.user);
-        setNeedsAuth(false);
-        const synced = await flushOrdersToSheet({ silent: true });
-        setSyncSuccess(
-          synced.syncedCount > 0
-            ? `Connected to Google Workspace and auto-synced ${synced.syncedCount} pending order(s).`
-            : 'Connected to Google Workspace. Orders will now sync automatically.'
-        );
-      }
-    } catch (err: any) {
-      setSyncError(err?.message || 'Google Sign-In was cancelled or failed.');
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
-  const handleGoogleLogout = async () => {
-    await logoutGoogle();
-    setUser(null);
-    setNeedsAuth(true);
-    setSyncSuccess(null);
-  };
-
-  // Create New Google Sheet with Order Summary & Daily Income tabs (IQD)
-  const handleCreateNewLedgerSheet = async () => {
-    setSyncError(null);
-    setSyncSuccess(null);
-    setIsSyncing(true);
-    try {
-      let token = await getAccessToken();
-      if (!token) {
-        const loginRes = await googleSignIn();
-        if (!loginRes) throw new Error('Please sign in with Google first.');
-        setUser(loginRes.user);
-        setNeedsAuth(false);
-        token = loginRes.accessToken;
-      }
-
-      const created = await createCafeLedgerSpreadsheet(settings.cafeName);
-      const nextSettings: CafeSettings = {
-        ...settings,
-        spreadsheetId: created.spreadsheetId,
-        spreadsheetTitle: created.spreadsheetTitle,
-        spreadsheetUrl: created.spreadsheetUrl,
-      };
-      setSettings(nextSettings);
-
-      // Sync existing unsynced orders immediately in chronological order
-      const unsynced = orders
-        .filter((o) => !o.syncedToSheets)
-        .sort(
-          (a, b) =>
-            new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-        );
-      await syncOrdersToGoogleSheet(created.spreadsheetId, unsynced, orders);
-      setOrders((prev) => prev.map((o) => ({ ...o, syncedToSheets: true })));
-      setSyncSuccess(
-        `Created "${created.spreadsheetTitle}" and logged ${orders.length} order(s) in IQD!`
-      );
-    } catch (err: any) {
-      if (err?.message === 'AUTH_REQUIRED') {
-        setNeedsAuth(true);
-        setSyncError('Please sign in with Google to create a spreadsheet.');
-      } else {
-        setSyncError(err?.message || 'Failed to create Google Sheet.');
-      }
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  // Connect Existing Google Sheet
-  const handleConnectExistingSheet = async (sheetId: string) => {
-    setSyncError(null);
-    setSyncSuccess(null);
-    setIsSyncing(true);
-    try {
-      let token = await getAccessToken();
-      if (!token) {
-        const loginRes = await googleSignIn();
-        if (!loginRes) throw new Error('Please sign in with Google first.');
-        setUser(loginRes.user);
-        setNeedsAuth(false);
-        token = loginRes.accessToken;
-      }
-
-      const verified = await ensureLedgerTabsOnSpreadsheet(sheetId);
-      setSettings({
-        ...settings,
-        spreadsheetId: verified.spreadsheetId,
-        spreadsheetTitle: verified.spreadsheetTitle,
-        spreadsheetUrl: verified.spreadsheetUrl,
-      });
-      const synced = await flushOrdersToSheet({
-        spreadsheetIdOverride: verified.spreadsheetId,
-        ordersSnapshot: ordersRef.current,
-        forceDailyRefresh: true,
-        silent: true,
-      });
-      setSyncSuccess(
-        synced.syncedCount > 0
-          ? `Linked "${verified.spreadsheetTitle}" and auto-synced ${synced.syncedCount} pending order(s).`
-          : `Linked "${verified.spreadsheetTitle}" with Order Summary & Daily Income tabs. Orders will sync automatically.`
-      );
-    } catch (err: any) {
-      if (err?.message === 'AUTH_REQUIRED') {
-        setNeedsAuth(true);
-        setSyncError('Please sign in with Google first.');
-      } else {
-        setSyncError(err?.message || 'Could not link spreadsheet.');
-      }
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  // Sync Pending Orders to Sheet
-  const handleSyncOrdersToSheet = async (ordersToSync: CompletedOrder[]) => {
-    if (!settings.spreadsheetId) {
-      setSyncError('Please create or link a Google Sheet first.');
-      return;
-    }
-    setSyncError(null);
-    setSyncSuccess(null);
-    setIsSyncing(true);
-    try {
-      let token = await getAccessToken();
-      if (!token) {
-        const loginRes = await googleSignIn();
-        if (!loginRes) throw new Error('Please sign in with Google first.');
-        setUser(loginRes.user);
-        setNeedsAuth(false);
-        token = loginRes.accessToken;
-      }
-
-      const orderedBatch = [...ordersToSync].sort(
-        (a, b) =>
-          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-      );
-      await syncOrdersToGoogleSheet(
-        settings.spreadsheetId,
-        orderedBatch,
-        orders
-      );
-      const syncedIds = new Set(orderedBatch.map((o) => o.id));
-      setOrders((prev) =>
-        prev.map((o) =>
-          syncedIds.has(o.id) ? { ...o, syncedToSheets: true } : o
-        )
-      );
-      setSyncSuccess(
-        `Synced ${orderedBatch.length} new order(s) to Google Sheets.`
-      );
-    } catch (err: any) {
-      if (err?.message === 'AUTH_REQUIRED') {
-        setNeedsAuth(true);
-        setSyncError('Session expired. Please sign in with Google again.');
-      } else {
-        setSyncError(err?.message || 'Failed to sync orders to Google Sheet.');
-      }
-    } finally {
-      setIsSyncing(false);
     }
   };
 
@@ -1024,8 +860,23 @@ export default function App() {
     triggerThermalPrint(sampleOrder, `Test receipt (${settings.paperWidth}) sent to printer`);
   };
 
-  const unsyncedCount = orders.filter((o) => !o.syncedToSheets).length;
   const todayRevenue = orders.reduce((sum, o) => sum + o.total, 0);
+  const pendingSheetCount = orders.filter((o) => !o.syncedToSheets).length;
+  const hasValidSyncUrl = isValidSheetSyncUrl(settings.sheetSyncUrl);
+  const pinLockEnabled = Boolean(
+    settings.pinLockEnabled && /^\d{4}$/.test(settings.pinCode || '')
+  );
+  const activePinCode = settings.pinCode || '1234';
+
+  if (pinLockEnabled && !isUnlocked) {
+    return (
+      <PinLockScreen
+        cafeName={settings.cafeName}
+        correctPin={activePinCode}
+        onUnlock={() => setIsUnlocked(true)}
+      />
+    );
+  }
 
   return (
     <div className="print-root min-h-screen flex flex-col bg-[#FAF8F5] text-zinc-900">
@@ -1102,11 +953,11 @@ export default function App() {
                 : 'border-transparent hover:text-zinc-900'
             }`}
           >
-            Printer Setup
+            Options
           </button>
         </nav>
 
-        {/* Zone 3: Orange Show/Hide Queue + Options Button */}
+        {/* Zone 3: Orange Show/Hide Queue Button */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -1123,15 +974,6 @@ export default function App() {
             ) : (
               <ChevronDown className="w-3.5 h-3.5 shrink-0" />
             )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsOptionsOpen(true)}
-            className="px-3 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-900 text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Settings className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
-            <span>Options</span>
           </button>
         </div>
       </header>
@@ -1618,22 +1460,44 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Subtle Sheet Sync Footnote */}
+                {/* Subtle Live Google Sheet Sync Status Footnote */}
                 <div className="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
                   <span className="flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                    <Check
+                      className={`w-3.5 h-3.5 ${
+                        hasValidSyncUrl && pendingSheetCount === 0
+                          ? 'text-emerald-700'
+                          : hasValidSyncUrl
+                          ? 'text-amber-600'
+                          : 'text-zinc-400'
+                      }`}
+                    />
                     <span>
-                      {settings.spreadsheetId
-                        ? 'Auto-logging to Google Sheets'
-                        : 'Local register log active'}
+                      {isSyncing
+                        ? 'Syncing to Google Sheet…'
+                        : hasValidSyncUrl && pendingSheetCount === 0
+                        ? 'Synced to Google Sheet'
+                        : hasValidSyncUrl
+                        ? `Pending Sheet sync (${pendingSheetCount})`
+                        : 'Saved locally · No Sync URL'}
                     </span>
                   </span>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('income')}
+                    onClick={() => {
+                      if (hasValidSyncUrl && pendingSheetCount > 0) {
+                        void handleSyncNow();
+                      } else {
+                        setActiveTab('setup');
+                      }
+                    }}
                     className="text-zinc-700 hover:text-zinc-900 underline"
                   >
-                    {settings.spreadsheetId ? 'View Sheet' : 'Link Sheet'}
+                    {hasValidSyncUrl
+                      ? pendingSheetCount > 0
+                        ? 'Sync Now'
+                        : 'Options'
+                      : 'Add Sync URL'}
                   </button>
                 </div>
               </div>
@@ -1645,17 +1509,11 @@ export default function App() {
           <IncomeAndSheetsView
             orders={orders}
             settings={settings}
-            user={user}
-            needsAuth={needsAuth}
-            isSigningIn={isSigningIn}
             isSyncing={isSyncing}
             syncError={syncError}
             syncSuccess={syncSuccess}
-            onGoogleLogin={handleGoogleLogin}
-            onGoogleLogout={handleGoogleLogout}
-            onCreateNewLedgerSheet={handleCreateNewLedgerSheet}
-            onConnectExistingSheet={handleConnectExistingSheet}
-            onSyncOrdersToSheet={handleSyncOrdersToSheet}
+            onSyncNow={handleSyncNow}
+            onOpenSettings={() => setActiveTab('setup')}
             onReprintOrder={(ord) => {
               triggerThermalPrint(ord, `Reprint for Order #${ord.orderNumber} sent to printer`);
             }}
@@ -1664,11 +1522,17 @@ export default function App() {
               setOrders([]);
               setActiveOrderIds([]);
               setIsQueueExpanded(false);
-              void flushOrdersToSheet({
-                ordersSnapshot: [],
-                forceDailyRefresh: true,
-                silent: true,
-              });
+              if (
+                settingsRef.current.autoSyncOnCheckout !== false &&
+                isValidSheetSyncUrl(settingsRef.current.sheetSyncUrl) &&
+                navigator.onLine
+              ) {
+                void flushOrdersToSyncUrl({
+                  nextOrders: [],
+                  forceDailyRefresh: true,
+                  silent: true,
+                });
+              }
             }}
           />
         )}
@@ -1710,9 +1574,14 @@ export default function App() {
             modifierGroups={modifierGroups}
             orders={orders}
             nextOrderNumber={nextOrderNumber}
+            isSyncing={isSyncing}
+            syncError={syncError}
+            syncSuccess={syncSuccess}
+            onSyncNow={handleSyncNow}
             onUpdateSettings={setSettings}
             onRestoreBackup={handleRestoreBackup}
             onPrintTestReceipt={handlePrintTestReceipt}
+            onLockRegister={() => setIsUnlocked(false)}
           />
         )}
       </main>
@@ -1725,96 +1594,6 @@ export default function App() {
           onClose={() => setCustomizingItem(null)}
           onConfirmAdd={addItemToTicket}
         />
-      )}
-
-      {/* Options Modal: Google Sheets Connection + Install App */}
-      {isOptionsOpen && (
-        <div
-          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[1px]"
-          onClick={() => setIsOptionsOpen(false)}
-        >
-          <div
-            className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-6 shadow-xl space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-zinc-900">Options</h3>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  Connect Google Sheets or install this register on your device.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsOptionsOpen(false)}
-                className="p-1.5 text-zinc-500 hover:text-zinc-900 rounded-lg hover:bg-zinc-100"
-                aria-label="Close options"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {/* Google Sheets Option */}
-              <div className="rounded-lg border border-zinc-200 bg-[#FAF8F5] p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-zinc-900">
-                    <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" />
-                    <span>Google Sheets Sync</span>
-                  </div>
-                  <span className="text-[11px] font-medium text-zinc-500">
-                    {settings.spreadsheetId
-                      ? unsyncedCount > 0
-                        ? `${unsyncedCount} pending`
-                        : 'Connected'
-                      : 'Not linked'}
-                  </span>
-                </div>
-                <p className="text-xs text-zinc-500 leading-relaxed">
-                  {settings.spreadsheetId
-                    ? `Linked to "${settings.spreadsheetTitle || 'Cafe Ledger'}". Open Income & Sheets to sync or manage your spreadsheet.`
-                    : 'Link a Google Sheet to automatically record orders and daily IQD income.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsOptionsOpen(false);
-                    setActiveTab('income');
-                  }}
-                  className="w-full py-2.5 px-4 rounded-lg bg-zinc-900 text-white text-xs font-semibold hover:bg-zinc-800 transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-                  <span>
-                    {settings.spreadsheetId
-                      ? unsyncedCount > 0
-                        ? `Sync ${unsyncedCount} to Sheets`
-                        : 'Open Connected Sheet'
-                      : 'Connect Google Sheets'}
-                  </span>
-                </button>
-              </div>
-
-              {/* Install App Option */}
-              <div className="rounded-lg border border-zinc-200 bg-[#FAF8F5] p-4 space-y-2.5">
-                <div className="text-xs font-bold text-zinc-900">
-                  Install Standalone App
-                </div>
-                <p className="text-xs text-zinc-500 leading-relaxed">
-                  Add this register to your desktop, tablet, or phone so it runs in its own window and works offline.
-                </p>
-                <PWAInstallButton variant="card" />
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setIsOptionsOpen(false)}
-              className="w-full py-2 px-4 rounded-lg border border-zinc-300 bg-white text-zinc-700 text-xs font-medium hover:bg-zinc-100 transition-colors"
-            >
-              Close
-            </button>
-          </div>
-        </div>
       )}
 
       {/* Direct Print & Sync Confirmation Toast */}
