@@ -34,10 +34,9 @@ export function buildOrderWebhookPayload(
 }
 
 /**
- * Sends a single completed order via real CORS fetch() POST to the user's
- * Google Sheet Sync URL (no `no-cors`). Throws an Error with the exact failure
- * details if the network request fails, `res.ok` is false, or the script reports
- * an error status.
+ * Sends a single completed order via fetch() POST with mode: 'no-cors' to the user's
+ * Google Sheet Sync URL. Because no-cors returns an opaque response, do not read
+ * res.ok, res.text(), or res.json(); resolving without throwing counts as synced.
  */
 export async function postOrderToSheetSyncUrl(
   syncUrl: string,
@@ -50,79 +49,14 @@ export async function postOrderToSheetSyncUrl(
 
   const payload = buildOrderWebhookPayload(order);
 
-  const res = await fetch(trimmedUrl, {
+  await fetch(trimmedUrl, {
     method: 'POST',
+    mode: 'no-cors',
     headers: {
       'Content-Type': 'text/plain;charset=utf-8',
     },
     body: JSON.stringify(payload),
   });
-
-  const rawText = await res.text().catch(() => '');
-  const trimmedText = rawText.trim();
-
-  if (!res.ok) {
-    const detail = trimmedText.slice(0, 300);
-    throw new Error(
-      detail
-        ? `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}: ${detail}`
-        : `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''} from Google Sheet Sync URL`
-    );
-  }
-
-  if (trimmedText) {
-    try {
-      const parsed = JSON.parse(trimmedText) as {
-        status?: unknown;
-        ok?: unknown;
-        error?: unknown;
-        message?: unknown;
-      };
-      const statusText =
-        typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : '';
-      const errorText =
-        typeof parsed.error === 'string' && parsed.error.trim()
-          ? parsed.error.trim()
-          : typeof parsed.message === 'string' && parsed.message.trim()
-          ? parsed.message.trim()
-          : '';
-
-      if (
-        parsed.ok === false ||
-        statusText === 'error' ||
-        statusText === 'fail' ||
-        statusText === 'failed'
-      ) {
-        throw new Error(
-          errorText ||
-            (typeof parsed.status === 'string'
-              ? `Sheet returned status "${parsed.status}"`
-              : 'Sheet script returned ok: false')
-        );
-      }
-
-      if (
-        statusText &&
-        statusText !== 'ok' &&
-        statusText !== 'success' &&
-        parsed.ok !== true
-      ) {
-        throw new Error(
-          errorText || `Unexpected response status "${String(parsed.status)}"`
-        );
-      }
-    } catch (err) {
-      if (err instanceof SyntaxError) {
-        if (/<!doctype html|<html/i.test(trimmedText)) {
-          throw new Error(
-            'Received an HTML page instead of JSON. Deploy your Apps Script Web App with "Who has access: Anyone".'
-          );
-        }
-      } else {
-        throw err;
-      }
-    }
-  }
 }
 
 export const APPS_SCRIPT_TEMPLATE = `function doPost(e) {
