@@ -48,7 +48,7 @@ import { ActiveOrdersRail } from './components/ActiveOrdersRail';
 import { PinLockScreen } from './components/PinLockScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { MENU_SORT_OPTIONS, sortMenuItems } from './utils/menuSort';
-import { isValidSheetSyncUrl, postToSheetSyncUrl } from './utils/sheetWebhook';
+import { isValidSheetSyncUrl, postOrderToSheetSyncUrl } from './utils/sheetWebhook';
 
 type ActiveTab = 'register' | 'income' | 'menu' | 'setup';
 
@@ -279,23 +279,24 @@ export default function App() {
   const flushOrdersToSyncUrl = useCallback(
     async (options?: {
       nextOrders?: CompletedOrder[];
-      forceDailyRefresh?: boolean;
       silent?: boolean;
-    }): Promise<{ sentCount: number; ok: boolean }> => {
+    }): Promise<{ sentCount: number; ok: boolean; error?: string }> => {
       const currentSettings = settingsRef.current;
       const syncUrl = currentSettings.sheetSyncUrl?.trim() || '';
       if (!isValidSheetSyncUrl(syncUrl)) {
+        const msg = 'Add a valid https:// Google Sheet Sync URL first.';
         if (!options?.silent) {
-          setSyncError('Add a valid https:// Google Sheet Sync URL first.');
+          setSyncError(msg);
         }
-        return { sentCount: 0, ok: false };
+        return { sentCount: 0, ok: false, error: msg };
       }
 
       if (!navigator.onLine) {
+        const msg = 'Offline: cannot reach Google Sheet Sync URL.';
         if (!options?.silent) {
-          setSyncError('You are offline. Orders stay saved locally and will sync when back online.');
+          setSyncError(msg);
         }
-        return { sentCount: 0, ok: false };
+        return { sentCount: 0, ok: false, error: msg };
       }
 
       if (syncLockRef.current) {
@@ -303,62 +304,73 @@ export default function App() {
       }
 
       const sourceOrders = options?.nextOrders ?? ordersRef.current;
-      const pendingOrders = sourceOrders.filter((o) => !o.syncedToSheets);
+      const pendingOrders = [...sourceOrders]
+        .filter((o) => !o.syncedToSheets)
+        .sort(
+          (a, b) =>
+            new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        );
 
-      if (pendingOrders.length === 0 && !options?.forceDailyRefresh) {
+      if (pendingOrders.length === 0) {
+        if (!options?.silent) {
+          const msg =
+            sourceOrders.length === 0
+              ? 'No completed orders to sync yet.'
+              : 'All orders are already synced.';
+          setSyncError(null);
+          setSyncSuccess(msg);
+          setToastMessage(msg);
+        }
         return { sentCount: 0, ok: true };
       }
 
       syncLockRef.current = true;
       setIsSyncing(true);
+      setSyncError(null);
       if (!options?.silent) {
-        setSyncError(null);
         setSyncSuccess(null);
       }
 
-      try {
-        const action =
-          pendingOrders.length > 0 ? 'appendOrders' : 'updateDailySummary';
-        await postToSheetSyncUrl(
-          syncUrl,
-          action,
-          pendingOrders,
-          sourceOrders,
-          currentSettings.cafeName
-        );
+      const syncedIds: string[] = [];
+      let currentOrderId: string | null = null;
 
-        if (pendingOrders.length > 0) {
-          const sentIds = new Set(pendingOrders.map((o) => o.id));
+      try {
+        for (const order of pendingOrders) {
+          currentOrderId = order.id;
+          await postOrderToSheetSyncUrl(syncUrl, order);
+          syncedIds.push(order.id);
           setOrders((prev) =>
             prev.map((o) =>
-              sentIds.has(o.id) ? { ...o, syncedToSheets: true } : o
+              o.id === order.id ? { ...o, syncedToSheets: true } : o
             )
           );
-          const msg = `Sent ${pendingOrders.length} order${
-            pendingOrders.length === 1 ? '' : 's'
-          } to Google Sheet URL`;
-          setSyncError(null);
-          setSyncSuccess(msg);
-          if (!options?.silent) {
-            setToastMessage(msg);
-          }
-        } else {
-          const msg = 'Refreshed Google Sheet Daily Income summary';
-          setSyncError(null);
-          setSyncSuccess(msg);
-          if (!options?.silent) {
-            setToastMessage(msg);
-          }
         }
 
-        return { sentCount: pendingOrders.length, ok: true };
+        const msg = `Synced ${syncedIds.length} order${
+          syncedIds.length === 1 ? '' : 's'
+        } to sheet`;
+        setSyncError(null);
+        setSyncSuccess(msg);
+        if (!options?.silent) {
+          setToastMessage(msg);
+        }
+        return { sentCount: syncedIds.length, ok: true };
       } catch (err) {
         const message =
           err instanceof Error
             ? err.message
-            : 'Could not reach the Google Sheet Sync URL. Will retry automatically.';
+            : String(err) || 'Failed to sync to Google Sheet Sync URL.';
+        console.error('[Google Sheet Sync] Failed', {
+          url: syncUrl,
+          orderId: currentOrderId,
+          error: err,
+        });
+        setSyncSuccess(null);
         setSyncError(message);
-        return { sentCount: 0, ok: false };
+        if (!options?.silent) {
+          setToastMessage(`Sync failed: ${message}`);
+        }
+        return { sentCount: syncedIds.length, ok: false, error: message };
       } finally {
         syncLockRef.current = false;
         setIsSyncing(false);
@@ -368,7 +380,7 @@ export default function App() {
   );
 
   const handleSyncNow = useCallback(async () => {
-    await flushOrdersToSyncUrl({ forceDailyRefresh: true, silent: false });
+    await flushOrdersToSyncUrl({ silent: false });
   }, [flushOrdersToSyncUrl]);
 
   // Automatic background sync retry when coming online or every 20s if pending orders exist
@@ -521,17 +533,6 @@ export default function App() {
     setActiveOrderIds((prev) => prev.filter((id) => id !== orderId));
     if (target) {
       setToastMessage(`Order #${target.orderNumber} deleted from log`);
-    }
-    if (
-      settingsRef.current.autoSyncOnCheckout !== false &&
-      isValidSheetSyncUrl(settingsRef.current.sheetSyncUrl) &&
-      navigator.onLine
-    ) {
-      void flushOrdersToSyncUrl({
-        nextOrders: remaining,
-        forceDailyRefresh: true,
-        silent: true,
-      });
     }
   };
 
@@ -806,12 +807,17 @@ export default function App() {
       paymentMethod === 'Cash' && changeDue > 0
         ? ` · Change: ${formatIQD(changeDue)}`
         : '';
-    const hasSyncUrl = isValidSheetSyncUrl(settings.sheetSyncUrl);
+    const rawSyncUrl = settings.sheetSyncUrl?.trim() || '';
+    const hasSyncUrl = isValidSheetSyncUrl(rawSyncUrl);
     const autoSyncActive = hasSyncUrl && settings.autoSyncOnCheckout !== false;
+    console.error('[Google Sheet Sync] Attempting POST for completed order', {
+      orderId: newOrder.id,
+      url: rawSyncUrl || '(empty)',
+    });
     triggerThermalPrint(
       newOrder,
       `Order #${newOrder.orderNumber} sent to printer${changeNote}${
-        autoSyncActive ? ' · Syncing to Sheet…' : ''
+        autoSyncActive ? ' · Syncing to sheet…' : ''
       }`
     );
 
@@ -820,11 +826,23 @@ export default function App() {
         (res) => {
           if (res.ok && res.sentCount > 0) {
             setToastMessage(
-              `Order #${newOrder.orderNumber} printed & sent to Google Sheet`
+              `Order #${newOrder.orderNumber} printed · Synced to sheet`
             );
+          } else if (!res.ok && res.error) {
+            console.error('[Google Sheet Sync] Order sync failed', {
+              orderId: newOrder.id,
+              url: rawSyncUrl,
+              error: res.error,
+            });
+            setToastMessage(`Sheet sync failed: ${res.error}`);
           }
         }
       );
+    } else if (!hasSyncUrl && rawSyncUrl) {
+      console.error('[Google Sheet Sync] Invalid Google Sheet Sync URL on order complete', {
+        orderId: newOrder.id,
+        url: rawSyncUrl,
+      });
     }
   };
 
@@ -1461,44 +1479,59 @@ export default function App() {
                 </div>
 
                 {/* Subtle Live Google Sheet Sync Status Footnote */}
-                <div className="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
-                  <span className="flex items-center gap-1">
-                    <Check
-                      className={`w-3.5 h-3.5 ${
-                        hasValidSyncUrl && pendingSheetCount === 0
-                          ? 'text-emerald-700'
-                          : hasValidSyncUrl
-                          ? 'text-amber-600'
-                          : 'text-zinc-400'
-                      }`}
-                    />
-                    <span>
-                      {isSyncing
-                        ? 'Syncing to Google Sheet…'
-                        : hasValidSyncUrl && pendingSheetCount === 0
-                        ? 'Synced to Google Sheet'
-                        : hasValidSyncUrl
-                        ? `Pending Sheet sync (${pendingSheetCount})`
-                        : 'Saved locally · No Sync URL'}
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                    <span className="flex items-center gap-1">
+                      <Check
+                        className={`w-3.5 h-3.5 ${
+                          syncError
+                            ? 'text-red-600'
+                            : isSyncing
+                            ? 'text-amber-600'
+                            : hasValidSyncUrl && orders.length > 0 && pendingSheetCount === 0
+                            ? 'text-emerald-700'
+                            : hasValidSyncUrl && pendingSheetCount > 0
+                            ? 'text-amber-600'
+                            : 'text-zinc-400'
+                        }`}
+                      />
+                      <span>
+                        {isSyncing
+                          ? 'Syncing to Google Sheet…'
+                          : syncError
+                          ? 'Google Sheet sync failed'
+                          : !hasValidSyncUrl
+                          ? 'Saved locally · No Sync URL'
+                          : pendingSheetCount > 0
+                          ? `Pending Sheet sync (${pendingSheetCount})`
+                          : orders.length === 0
+                          ? 'Sync URL ready'
+                          : 'Synced to Google Sheet'}
+                      </span>
                     </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (hasValidSyncUrl && pendingSheetCount > 0) {
-                        void handleSyncNow();
-                      } else {
-                        setActiveTab('setup');
-                      }
-                    }}
-                    className="text-zinc-700 hover:text-zinc-900 underline"
-                  >
-                    {hasValidSyncUrl
-                      ? pendingSheetCount > 0
-                        ? 'Sync Now'
-                        : 'Options'
-                      : 'Add Sync URL'}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hasValidSyncUrl && pendingSheetCount > 0) {
+                          void handleSyncNow();
+                        } else {
+                          setActiveTab('setup');
+                        }
+                      }}
+                      className="text-zinc-700 hover:text-zinc-900 underline"
+                    >
+                      {hasValidSyncUrl
+                        ? pendingSheetCount > 0
+                          ? 'Sync Now'
+                          : 'Options'
+                        : 'Add Sync URL'}
+                    </button>
+                  </div>
+                  {syncError && (
+                    <div className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-800 break-words">
+                      {syncError}
+                    </div>
+                  )}
                 </div>
               </div>
             </aside>
@@ -1522,17 +1555,6 @@ export default function App() {
               setOrders([]);
               setActiveOrderIds([]);
               setIsQueueExpanded(false);
-              if (
-                settingsRef.current.autoSyncOnCheckout !== false &&
-                isValidSheetSyncUrl(settingsRef.current.sheetSyncUrl) &&
-                navigator.onLine
-              ) {
-                void flushOrdersToSyncUrl({
-                  nextOrders: [],
-                  forceDailyRefresh: true,
-                  silent: true,
-                });
-              }
             }}
           />
         )}

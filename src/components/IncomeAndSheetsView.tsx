@@ -159,9 +159,11 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
                   <p className="text-xs text-zinc-500">
                     {hasSyncUrl
                       ? pendingCount === 0
-                        ? 'Auto-sync active — all orders have been sent to your Google Sheet.'
+                        ? orders.length === 0
+                          ? 'Sync URL ready — completed orders will POST here automatically.'
+                          : 'Auto-sync active — all completed orders succeeded.'
                         : `${pendingCount} order(s) waiting to sync to your Google Sheet.`
-                      : 'No valid Sync URL set yet. Paste your Google Apps Script Web App URL in Settings to enable automatic syncing.'}
+                      : 'No valid Sync URL set yet. Paste your Google Apps Script Web App URL in Options to enable automatic syncing.'}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -178,7 +180,7 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
                           ? 'Syncing...'
                           : pendingCount > 0
                           ? `Sync ${pendingCount} Now`
-                          : 'Refresh Sheet'}
+                          : 'Sync Now'}
                       </span>
                     </button>
                   )}
@@ -198,9 +200,9 @@ export const IncomeAndSheetsView: React.FC<IncomeAndSheetsViewProps> = ({
                 </div>
               )}
               {syncError && (
-                <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{syncError}</span>
+                <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="break-words min-w-0">{syncError}</span>
                 </div>
               )}
               {syncSuccess && (
