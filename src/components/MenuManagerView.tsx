@@ -1,12 +1,25 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { Plus, Trash2, Check, ArrowLeft, Pencil, X, SlidersHorizontal } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  Check,
+  ArrowLeft,
+  Pencil,
+  X,
+  SlidersHorizontal,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
+} from 'lucide-react';
 import {
   MenuItem,
+  MenuSortMode,
   IceTempOption,
   ModifierGroup,
   CompletedOrder,
   CafeSettings,
 } from '../types';
+import { MENU_SORT_OPTIONS, sortMenuItems } from '../utils/menuSort';
 import { ModifierManagerPanel } from './ModifierManagerPanel';
 import {
   BackupRestoreControls,
@@ -21,6 +34,13 @@ interface MenuManagerViewProps {
   orders: CompletedOrder[];
   settings: CafeSettings;
   nextOrderNumber: number;
+  menuSortMode: MenuSortMode;
+  onChangeMenuSortMode: (mode: MenuSortMode) => void;
+  onMoveMenuItem: (
+    itemId: string,
+    direction: 'up' | 'down',
+    displayedIds: string[]
+  ) => void;
   onRestoreBackup: (payload: CafeBackupPayload, mode: RestoreMode) => void;
   onChangeModifierGroups: (next: ModifierGroup[]) => void;
   onAddCategory: (name: string) => boolean;
@@ -39,6 +59,9 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
   orders,
   settings,
   nextOrderNumber,
+  menuSortMode,
+  onChangeMenuSortMode,
+  onMoveMenuItem,
   onRestoreBackup,
   onChangeModifierGroups,
   onAddCategory,
@@ -59,6 +82,7 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
   const [inlineSectionName, setInlineSectionName] = useState('');
   const [subsection, setSubsection] = useState('');
   const [price, setPrice] = useState('');
+  const [sortOrderInput, setSortOrderInput] = useState('');
   const [description, setDescription] = useState('');
   const [hasModifiers, setHasModifiers] = useState(true);
   const [defaultTemp, setDefaultTemp] = useState<IceTempOption>('Hot');
@@ -82,6 +106,7 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
     category: string;
     subsection: string;
     description: string;
+    sortOrder: string;
     hasModifiers: boolean;
     defaultTemp: IceTempOption;
   } | null>(null);
@@ -170,6 +195,7 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
       setAddingInlineSection(false);
     }
 
+    const parsedSort = sortOrderInput.trim() === '' ? undefined : parseInt(sortOrderInput, 10);
     const newItem: MenuItem = {
       id: `item-${Date.now()}`,
       name: trimmedName,
@@ -180,12 +206,14 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
       hasModifiers,
       defaultTemp: hasModifiers ? defaultTemp : undefined,
       available: true,
+      sortOrder: parsedSort !== undefined && !isNaN(parsedSort) ? parsedSort : undefined,
     };
 
     onAddMenuItem(newItem);
     setName('');
     setDescription('');
     setPrice('');
+    setSortOrderInput('');
   };
 
   const handleAddSectionSubmit = (e: React.FormEvent) => {
@@ -250,6 +278,7 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
       category: item.category,
       subsection: item.subsection || '',
       description: item.description,
+      sortOrder: typeof item.sortOrder === 'number' ? String(item.sortOrder) : '',
       hasModifiers: item.hasModifiers,
       defaultTemp: item.defaultTemp || 'Hot',
     });
@@ -261,12 +290,18 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
     if (!categories.some((c) => c.toLowerCase() === nextCat.toLowerCase())) {
       onAddCategory(nextCat);
     }
+    const parsedSort =
+      editItemDraft.sortOrder.trim() === ''
+        ? undefined
+        : parseInt(editItemDraft.sortOrder, 10);
     onUpdateMenuItem({
       ...original,
       name: editItemDraft.name.trim(),
       category: nextCat,
       subsection: editItemDraft.subsection.trim() || undefined,
       description: editItemDraft.description.trim(),
+      sortOrder:
+        parsedSort !== undefined && !isNaN(parsedSort) ? parsedSort : undefined,
       hasModifiers: editItemDraft.hasModifiers,
       defaultTemp: editItemDraft.hasModifiers ? editItemDraft.defaultTemp : undefined,
     });
@@ -274,12 +309,21 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
     setEditItemDraft(null);
   };
 
-  const filteredItems = menuItems.filter((i) => {
-    const matchCat = filterCat === 'All' || i.category === filterCat;
-    const matchSub =
-      filterSub === 'All' || (i.subsection || '') === filterSub;
-    return matchCat && matchSub;
-  });
+  const filteredItems = useMemo(() => {
+    const filtered = menuItems.filter((i) => {
+      const matchCat = filterCat === 'All' || i.category === filterCat;
+      const matchSub =
+        filterSub === 'All' || (i.subsection || '') === filterSub;
+      return matchCat && matchSub;
+    });
+    return sortMenuItems(filtered, menuSortMode);
+  }, [menuItems, filterCat, filterSub, menuSortMode]);
+
+  const canManualReorder = menuSortMode === 'default' || menuSortMode === 'original';
+  const displayedIds = useMemo(
+    () => filteredItems.map((i) => i.id),
+    [filteredItems]
+  );
 
   return (
     <div className="max-w-[1360px] mx-auto px-6 py-8 space-y-6">
@@ -431,23 +475,39 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-zinc-700 mb-1">
-              Subsection (Optional)
-            </label>
-            <input
-              type="text"
-              list="subsection-suggestions"
-              value={subsection}
-              onChange={(e) => setSubsection(e.target.value)}
-              placeholder="e.g., Lattes, Classic Espresso, Cold Brew, Plates..."
-              className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 focus:border-amber-700 focus:outline-none"
-            />
-            <datalist id="subsection-suggestions">
-              {existingSubsectionsForForm.map((sub) => (
-                <option key={sub} value={sub} />
-              ))}
-            </datalist>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                Subsection (Optional)
+              </label>
+              <input
+                type="text"
+                list="subsection-suggestions"
+                value={subsection}
+                onChange={(e) => setSubsection(e.target.value)}
+                placeholder="e.g., Lattes, Classic Espresso, Cold Brew..."
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 focus:border-amber-700 focus:outline-none"
+              />
+              <datalist id="subsection-suggestions">
+                {existingSubsectionsForForm.map((sub) => (
+                  <option key={sub} value={sub} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-zinc-700 mb-1">
+                Sort # (Optional)
+              </label>
+              <input
+                type="number"
+                step="1"
+                value={sortOrderInput}
+                onChange={(e) => setSortOrderInput(e.target.value)}
+                placeholder="Auto"
+                title="Custom position number (1 appears first on Default sort)"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono tabular-nums text-zinc-900 placeholder:text-zinc-400 focus:border-amber-700 focus:outline-none"
+              />
+            </div>
           </div>
 
           <div>
@@ -704,8 +764,30 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
               Active Register Items ({menuItems.length})
             </h2>
             <p className="text-xs text-zinc-500">
-              Adjust prices inline in IQD, edit sections or subsections, toggle stock, or remove items.
+              Set custom order numbers (#), reorder with arrows, sort by price or name, or edit prices inline.
             </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            <label
+              htmlFor="menu-manager-sort"
+              className="text-xs font-medium text-zinc-600 whitespace-nowrap"
+            >
+              Sort:
+            </label>
+            <select
+              id="menu-manager-sort"
+              value={menuSortMode}
+              onChange={(e) => onChangeMenuSortMode(e.target.value as MenuSortMode)}
+              className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-zinc-800 focus:border-amber-700 focus:outline-none"
+            >
+              {MENU_SORT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -782,7 +864,7 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
           </div>
         ) : (
           <div className="bg-white border border-zinc-200 rounded-xl divide-y divide-zinc-200 overflow-hidden">
-            {filteredItems.map((item) => {
+            {filteredItems.map((item, itemIdx) => {
               const isEditingThis = editingItemId === item.id && editItemDraft;
 
               if (isEditingThis) {
@@ -825,7 +907,7 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
                         <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
                           Subsection (Optional)
@@ -841,6 +923,24 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
                           }
                           placeholder="e.g., Lattes, Sandwiches..."
                           className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-amber-700 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
+                          Sort # (Optional)
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          value={editItemDraft.sortOrder}
+                          onChange={(e) =>
+                            setEditItemDraft({
+                              ...editItemDraft,
+                              sortOrder: e.target.value,
+                            })
+                          }
+                          placeholder="Auto"
+                          className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-mono tabular-nums text-zinc-900 placeholder:text-zinc-400 focus:border-amber-700 focus:outline-none"
                         />
                       </div>
                       <div>
@@ -907,31 +1007,85 @@ export const MenuManagerView: React.FC<MenuManagerViewProps> = ({
                   key={item.id}
                   className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-zinc-50/70 transition-colors"
                 >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="font-semibold text-sm text-zinc-900">
-                        {item.name}
-                      </span>
-                      <span className="text-xs text-zinc-400">·</span>
-                      <span className="text-xs text-zinc-500">
-                        {item.category}
-                        {item.subsection && (
-                          <span className="text-amber-800 font-medium">
-                            {' '}
-                            › {item.subsection}
-                          </span>
-                        )}
-                      </span>
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {/* Inline Custom Sort Number (#) & Up/Down Reorder */}
+                    <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                      {canManualReorder && (
+                        <div className="flex flex-col">
+                          <button
+                            type="button"
+                            disabled={itemIdx === 0}
+                            onClick={() =>
+                              onMoveMenuItem(item.id, 'up', displayedIds)
+                            }
+                            className="p-0.5 text-zinc-400 hover:text-zinc-900 disabled:opacity-25 rounded"
+                            aria-label={`Move ${item.name} up`}
+                            title="Move up"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={itemIdx === filteredItems.length - 1}
+                            onClick={() =>
+                              onMoveMenuItem(item.id, 'down', displayedIds)
+                            }
+                            className="p-0.5 text-zinc-400 hover:text-zinc-900 disabled:opacity-25 rounded"
+                            aria-label={`Move ${item.name} down`}
+                            title="Move down"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+                      <input
+                        type="number"
+                        step="1"
+                        value={typeof item.sortOrder === 'number' ? item.sortOrder : ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          if (raw === '') {
+                            onUpdateMenuItem({ ...item, sortOrder: undefined });
+                            return;
+                          }
+                          const parsed = parseInt(raw, 10);
+                          if (!isNaN(parsed)) {
+                            onUpdateMenuItem({ ...item, sortOrder: parsed });
+                          }
+                        }}
+                        placeholder="#"
+                        title="Custom sort position number (1 shows first on Default sort)"
+                        aria-label={`Sort number for ${item.name}`}
+                        className="w-11 rounded-md border border-zinc-200 bg-[#FAF8F5] focus:bg-white focus:border-amber-700 focus:outline-none px-1 py-1 text-center font-mono text-xs font-semibold tabular-nums text-zinc-700 placeholder:text-zinc-400"
+                      />
                     </div>
-                    {item.description && (
-                      <p className="text-xs text-zinc-500 mt-0.5 line-clamp-1">
-                        {item.description}
-                      </p>
-                    )}
-                    <div className="text-[11px] text-zinc-500 mt-1">
-                      {item.hasModifiers
-                        ? 'Drink Modifiers Enabled'
-                        : 'Direct 1-Tap Item'}
+
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-semibold text-sm text-zinc-900">
+                          {item.name}
+                        </span>
+                        <span className="text-xs text-zinc-400">·</span>
+                        <span className="text-xs text-zinc-500">
+                          {item.category}
+                          {item.subsection && (
+                            <span className="text-amber-800 font-medium">
+                              {' '}
+                              › {item.subsection}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      {item.description && (
+                        <p className="text-xs text-zinc-500 mt-0.5 line-clamp-1">
+                          {item.description}
+                        </p>
+                      )}
+                      <div className="text-[11px] text-zinc-500 mt-1">
+                        {item.hasModifiers
+                          ? 'Drink Modifiers Enabled'
+                          : 'Direct 1-Tap Item'}
+                      </div>
                     </div>
                   </div>
 

@@ -37,6 +37,14 @@ export interface ItemModifiers {
   notes: string;
 }
 
+export type MenuSortMode =
+  | 'default'
+  | 'original'
+  | 'price-asc'
+  | 'price-desc'
+  | 'name-asc'
+  | 'name-desc';
+
 export interface MenuItem {
   id: string;
   name: string;
@@ -47,6 +55,7 @@ export interface MenuItem {
   hasModifiers: boolean;
   defaultTemp?: IceTempOption;
   available: boolean;
+  sortOrder?: number;
 }
 
 export interface OrderItem {

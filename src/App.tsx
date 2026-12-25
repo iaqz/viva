@@ -11,11 +11,13 @@ import {
   FileSpreadsheet,
   Check,
   UtensilsCrossed,
+  ArrowUpDown,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
   MenuItem,
   MenuCategory,
+  MenuSortMode,
   ModifierGroup,
   OrderItem,
   OrderType,
@@ -50,8 +52,10 @@ import { MenuManagerView } from './components/MenuManagerView';
 import { IncomeAndSheetsView } from './components/IncomeAndSheetsView';
 import { PrinterAndStoreSetupView } from './components/PrinterAndStoreSetupView';
 import { CafeBackupPayload, RestoreMode } from './components/BackupRestoreControls';
+import { ActiveOrdersRail } from './components/ActiveOrdersRail';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { MENU_SORT_OPTIONS, sortMenuItems } from './utils/menuSort';
 
 type ActiveTab = 'register' | 'income' | 'menu' | 'setup';
 
@@ -64,6 +68,10 @@ const STORAGE_KEYS = {
   SETTINGS: 'solis_cafe_settings_iqd_v2',
   NEXT_ORDER_NUM: 'solis_cafe_next_order_num_iqd_v2',
 };
+
+// Separate keys for new features so existing saved data is never affected
+const MENU_SORT_STORAGE_KEY = 'solis_cafe_menu_sort_v1';
+const ACTIVE_ORDER_IDS_STORAGE_KEY = 'solis_cafe_active_order_ids_v1';
 
 export default function App() {
   // Navigation
@@ -154,6 +162,39 @@ export default function App() {
     }
   });
 
+  // Persistent Menu Sort Mode
+  const [menuSortMode, setMenuSortMode] = useState<MenuSortMode>(() => {
+    try {
+      const saved = localStorage.getItem(MENU_SORT_STORAGE_KEY) as MenuSortMode | null;
+      const valid: MenuSortMode[] = [
+        'default',
+        'original',
+        'price-asc',
+        'price-desc',
+        'name-asc',
+        'name-desc',
+      ];
+      return saved && valid.includes(saved) ? saved : 'default';
+    } catch {
+      return 'default';
+    }
+  });
+
+  // Persistent Active / Unfinished Orders Queue (FIFO order IDs)
+  const [activeOrderIds, setActiveOrderIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(ACTIVE_ORDER_IDS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+  const [isQueueExpanded, setIsQueueExpanded] = useState<boolean>(false);
+
   // Save to localStorage
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.MENU, JSON.stringify(menuItems));
@@ -178,6 +219,17 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.NEXT_ORDER_NUM, String(nextOrderNumber));
   }, [nextOrderNumber]);
+
+  useEffect(() => {
+    localStorage.setItem(MENU_SORT_STORAGE_KEY, menuSortMode);
+  }, [menuSortMode]);
+
+  useEffect(() => {
+    localStorage.setItem(
+      ACTIVE_ORDER_IDS_STORAGE_KEY,
+      JSON.stringify(activeOrderIds)
+    );
+  }, [activeOrderIds]);
 
   // POS Register Active Ticket State
   const [selectedCategory, setSelectedCategory] = useState<'All' | MenuCategory>('All');
@@ -344,9 +396,73 @@ export default function App() {
   const handleDeleteOrder = (orderId: string) => {
     const target = orders.find((o) => o.id === orderId);
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
+    setActiveOrderIds((prev) => prev.filter((id) => id !== orderId));
     if (target) {
       setToastMessage(`Order #${target.orderNumber} deleted from log`);
     }
+  };
+
+  const handleFinishQueueTicket = (orderId: string) => {
+    const target = orders.find((o) => o.id === orderId);
+    setActiveOrderIds((prev) => {
+      const next = prev.filter((id) => id !== orderId);
+      if (next.length === 0) {
+        setIsQueueExpanded(false);
+      }
+      return next;
+    });
+    if (target) {
+      setToastMessage(`Order #${target.orderNumber} marked finished`);
+    }
+  };
+
+  const handleMoveMenuItem = (
+    itemId: string,
+    direction: 'up' | 'down',
+    displayedIds: string[]
+  ) => {
+    const currentIdx = displayedIds.indexOf(itemId);
+    const swapIdx = direction === 'up' ? currentIdx - 1 : currentIdx + 1;
+    if (currentIdx === -1 || swapIdx < 0 || swapIdx >= displayedIds.length) return;
+    const otherId = displayedIds[swapIdx];
+
+    setMenuItems((prev) => {
+      const idxA = prev.findIndex((m) => m.id === itemId);
+      const idxB = prev.findIndex((m) => m.id === otherId);
+      if (idxA === -1 || idxB === -1) return prev;
+
+      const itemA = prev[idxA];
+      const itemB = prev[idxB];
+      const hasA = typeof itemA.sortOrder === 'number' && !isNaN(itemA.sortOrder);
+      const hasB = typeof itemB.sortOrder === 'number' && !isNaN(itemB.sortOrder);
+
+      const next = [...prev];
+      if (menuSortMode === 'default' && (hasA || hasB)) {
+        if (hasA && hasB) {
+          if (itemA.sortOrder === itemB.sortOrder) {
+            next[idxA] = itemB;
+            next[idxB] = itemA;
+          } else {
+            next[idxA] = { ...itemA, sortOrder: itemB.sortOrder };
+            next[idxB] = { ...itemB, sortOrder: itemA.sortOrder };
+          }
+        } else {
+          next[idxA] = itemB;
+          next[idxB] = itemA;
+          if (hasA && !hasB && direction === 'down') {
+            next[idxB] = { ...itemA, sortOrder: undefined };
+            next[idxA] = { ...itemB, sortOrder: itemA.sortOrder };
+          } else if (!hasA && hasB && direction === 'up') {
+            next[idxB] = { ...itemA, sortOrder: itemB.sortOrder };
+            next[idxA] = { ...itemB, sortOrder: undefined };
+          }
+        }
+      } else {
+        next[idxA] = itemB;
+        next[idxB] = itemA;
+      }
+      return next;
+    });
   };
 
   const handleRestoreBackup = (payload: CafeBackupPayload, mode: RestoreMode) => {
@@ -357,6 +473,9 @@ export default function App() {
       setOrders(payload.orders);
       setSettings(payload.settings);
       setNextOrderNumber(payload.nextOrderNumber);
+      setActiveOrderIds((prev) =>
+        prev.filter((id) => payload.orders.some((o) => o.id === id))
+      );
     }
     setSelectedCategory('All');
     setSelectedSubsection('All');
@@ -367,9 +486,17 @@ export default function App() {
     );
   };
 
-  // Filter Menu Items
+  // Unfinished orders mapped strictly in FIFO creation order
+  const activeQueueOrders = useMemo(() => {
+    const byId = new Map(orders.map((o) => [o.id, o]));
+    return activeOrderIds
+      .map((id) => byId.get(id))
+      .filter((o): o is CompletedOrder => Boolean(o));
+  }, [orders, activeOrderIds]);
+
+  // Filter & Sort Menu Items
   const visibleMenuItems = useMemo(() => {
-    return menuItems.filter((item) => {
+    const filtered = menuItems.filter((item) => {
       const matchesCat =
         selectedCategory === 'All' || item.category === selectedCategory;
       const matchesSub =
@@ -384,7 +511,8 @@ export default function App() {
         (item.subsection && item.subsection.toLowerCase().includes(q));
       return matchesCat && matchesSub && matchesSearch;
     });
-  }, [menuItems, selectedCategory, selectedSubsection, searchQuery]);
+    return sortMenuItems(filtered, menuSortMode);
+  }, [menuItems, selectedCategory, selectedSubsection, searchQuery, menuSortMode]);
 
   // Ticket Calculations (in whole IQD)
   const subtotal = useMemo(
@@ -534,6 +662,8 @@ export default function App() {
 
     const updatedOrders = [newOrder, ...orders];
     setOrders(updatedOrders);
+    setActiveOrderIds((prev) => [...prev, newOrder.id]);
+    setIsQueueExpanded(true);
     setNextOrderNumber((n) => n + 1);
     setTicketItems([]);
     setCashTenderedInput('');
@@ -858,6 +988,17 @@ export default function App() {
         </div>
       </header>
 
+      {/* Retractable Game-Style Active Orders Queue Bar */}
+      <ActiveOrdersRail
+        activeOrders={activeQueueOrders}
+        isExpanded={isQueueExpanded}
+        onToggleExpanded={() => setIsQueueExpanded((prev) => !prev)}
+        onCompleteTicket={handleFinishQueueTicket}
+        onReprintOrder={(ord) => {
+          triggerThermalPrint(ord, `Reprint for Order #${ord.orderNumber} sent to printer`);
+        }}
+      />
+
       {/* Main Content Area */}
       <main className="no-print flex-1">
         {activeTab === 'register' && (
@@ -887,15 +1028,34 @@ export default function App() {
                     ))}
                   </div>
 
-                  <div className="relative flex-1 sm:w-64 sm:max-w-[260px]">
-                    <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search menu items..."
-                      className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-zinc-200 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-amber-700 focus:outline-none"
-                    />
+                  <div className="flex items-center gap-2 flex-1 sm:flex-initial">
+                    <div className="relative flex-1 sm:w-48">
+                      <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Search menu items..."
+                        className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-zinc-200 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-amber-700 focus:outline-none"
+                      />
+                    </div>
+                    <div className="relative flex items-center shrink-0">
+                      <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
+                      <select
+                        aria-label="Sort menu items"
+                        value={menuSortMode}
+                        onChange={(e) =>
+                          setMenuSortMode(e.target.value as MenuSortMode)
+                        }
+                        className="pl-7 pr-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 focus:border-amber-700 focus:outline-none"
+                      >
+                        {MENU_SORT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
 
@@ -1352,7 +1512,11 @@ export default function App() {
               triggerThermalPrint(ord, `Reprint for Order #${ord.orderNumber} sent to printer`);
             }}
             onDeleteOrder={handleDeleteOrder}
-            onClearAllOrders={() => setOrders([])}
+            onClearAllOrders={() => {
+              setOrders([]);
+              setActiveOrderIds([]);
+              setIsQueueExpanded(false);
+            }}
           />
         )}
 
@@ -1364,6 +1528,9 @@ export default function App() {
             orders={orders}
             settings={settings}
             nextOrderNumber={nextOrderNumber}
+            menuSortMode={menuSortMode}
+            onChangeMenuSortMode={setMenuSortMode}
+            onMoveMenuItem={handleMoveMenuItem}
             onChangeModifierGroups={setModifierGroups}
             onAddCategory={handleAddCategory}
             onRenameCategory={handleRenameCategory}
